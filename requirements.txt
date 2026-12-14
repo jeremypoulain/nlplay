@@ -20,6 +20,6 @@ huggingface_hub>=1.5             # Model2VecEncoder checkpoint download and DSMa
 pyarrow>=14                      # pandas read_parquet/to_parquet for the DSManager hf datasets
 safetensors>=0.8
 optuna>=4.0                      # nlplay.tuning
-hyperopt>=0.2.7                  # training scripts only (skl_nbsvm_train_script.py, skl_sgdlinear_train_script.py), not part of the published package
+hyperopt>=0.3.0                  # training scripts only (skl_nbsvm_train_script.py, skl_sgdlinear_train_script.py), not part of the published package
 pytest>=8.0
 pytest-xdist>=3.5
