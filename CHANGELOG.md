@@ -58,6 +58,15 @@ First public release on PyPI.
 - CUDA loaders skip pinning sparse CSR batches on PyTorch 2.4.
 - `DiffGrad` is rewritten from the paper's update rule (same API, saved state and results up to float rounding),
   so it no longer derives from code published without a license.
+- `NNDatasetGenerator(max_features=0)` now means no cutoff like `None`: the reported vocabulary covers every
+  emitted unigram id and n-gram ids no longer reuse unigram ids. Re-fitting a `FastTextDatasetGenerator`
+  without `pretrained_vec_file` clears the previous fit's pretrained words and vectors.
+- Fitted SIF/uSIF sentence embeddings load into a fresh instance from a checkpoint, tensor embedding matrices
+  (including an `nn.Embedding` weight) are accepted without a NumPy round trip, and `fit_components` keeps the
+  module dtype set before fitting (for example after `.double()`).
+- Predictions through a bucket sampler with `drop_last=True` return the retained rows in dataset order instead
+  of failing, `encode_batch([])` returns no offsets, and word vectors on a read-only source load in memory
+  when no binary sidecars can be written next to them.
 - Dataset refreshes publish all partitions together. Unversioned 20 Newsgroups caches are rebuilt using the original label-first column order.
 - Dataset refreshes remove generations older than the previous one once they are an hour old, so repeated
   refreshes no longer leave a full copy of the dataset behind.

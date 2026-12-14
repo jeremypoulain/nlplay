@@ -5,6 +5,7 @@ import pandas as pd
 import pytest
 import torch
 from scipy.sparse import csr_matrix
+from sklearn.model_selection import train_test_split
 
 from nlplay.data.partitions import Partitions
 from nlplay.models.pytorch.classifiers.exam import (
@@ -23,6 +24,7 @@ from nlplay.models.pytorch.dataset import (
     NBSVMDatasetGenerator,
     NNDatasetGenerator,
     SparseCSRDataset,
+    encode_batch,
 )
 
 
@@ -302,6 +304,14 @@ def test_validation_split_is_disjoint_and_vectorizer_fits_only_training(tmp_path
     test_csv = tmp_path / "test.csv"
     pd.DataFrame({"text": [f"word{i}" for i in range(20)], "label": [0, 1] * 10}).to_csv(train_csv, index=False)
     pd.DataFrame({"text": ["onlytest", None, ""], "label": [1] * 3}).to_csv(test_csv, index=False)
+    # The generators split with seed 123 before fitting: replicate that split to know the training rows
+    train_texts, val_texts, _, _ = train_test_split(
+        [f"word{i}" for i in range(20)], np.array([0, 1] * 10), stratify=np.array([0, 1] * 10),
+        test_size=0.2, random_state=123,
+    )
+    train_ids = {int(text[4:]) for text in train_texts}
+    val_ids = {int(text[4:]) for text in val_texts}
+    assert train_ids.isdisjoint(val_ids) and train_ids | val_ids == set(range(20))
     generator = generator_class()
     train, val, test = generator.from_csv(
         train_file=train_csv, test_file=test_csv, val_size=0.2, ngram_range=(1, 1), min_df=1,
@@ -310,6 +320,8 @@ def test_validation_split_is_disjoint_and_vectorizer_fits_only_training(tmp_path
     vectorizer = generator.vectorizer
     fitted = vectorizer.vectorizer if generator_class is DSGenerator else vectorizer
     assert len(fitted.vocabulary_) == 16
+    # Fitted on exactly the stratified training rows, not e.g. the first 16 CSV rows
+    assert set(fitted.vocabulary_) == set(train_texts)
     assert "onlytest" not in fitted.vocabulary_
     np.testing.assert_array_equal(generator.y_test, [1, 1, 1])
     np.testing.assert_array_equal(np.sort(generator.y_val), [0, 0, 1, 1])
@@ -369,6 +381,43 @@ def test_nn_dataset_generator_tokenizer_roundtrip(tmp_path):
     assert restored.vocab == generator.vocab
     np.testing.assert_array_equal(restored.X_train, generator.X_train)
     assert len(restored_ds) == len(train_ds)
+
+
+@pytest.mark.parametrize("max_features,ngram_range,vocab_size,ngram_ids", [
+    # 0 means no cutoff, like None: the bigram gets its own id after the unigrams, size covers every id
+    (0, (1, 2), 4, {(1, 2): 3}),
+    (0, (1, 1), 3, {}),
+    (None, (1, 2), 4, {(1, 2): 3}),
+    # A positive cutoff keeps its historical layout: n-grams start at max_features + 1
+    (3, (1, 2), 5, {(1, 2): 4}),
+])
+def test_nn_dataset_generator_max_features_zero_sizes_the_vocabulary(
+        tmp_path, max_features, ngram_range, vocab_size, ngram_ids):
+    train_csv = tmp_path / "train.csv"
+    pd.DataFrame({"text": ["a b"] * 4, "label": [0, 1] * 2}).to_csv(train_csv, index=False)
+    generator = NNDatasetGenerator()
+    generator.from_csv(
+        train_file=str(train_csv), val_size=0.0, ngram_range=ngram_range, max_features=max_features, ds_max_seq=10,
+    )
+    assert generator.tokenizer.word_index == {"a": 1, "b": 2}
+    assert generator.token_indice == ngram_ids
+    assert not (set(ngram_ids.values()) & set(generator.tokenizer.word_index.values()))
+    assert generator.vocab_size == vocab_size
+    assert generator.vocab == {"a": 1, "b": 2}
+    emitted = {int(i) for row in generator.X_train for i in row}
+    assert emitted == {0, 1, 2} | set(ngram_ids.values())
+    assert max(emitted) < generator.vocab_size
+
+
+def test_encode_batch_offsets_per_example():
+    flat, offsets = encode_batch([])
+    assert flat.shape == (0,) and offsets.shape == (0,)
+
+    flat, offsets = encode_batch([np.array([], dtype=np.int64)])
+    assert flat.shape == (0,) and offsets.tolist() == [0]
+
+    flat, offsets = encode_batch([np.array([1, 2]), np.array([], dtype=np.int64), np.array([3])])
+    assert flat.tolist() == [1, 2, 3] and offsets.tolist() == [0, 2, 2]
 
 
 @pytest.mark.filterwarnings("ignore:Sparse CSR tensor support is in beta state")

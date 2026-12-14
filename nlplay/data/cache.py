@@ -1,3 +1,4 @@
+import errno
 import glob
 import gzip
 import hashlib
@@ -826,6 +827,9 @@ def load_word_vectors(vec_file, force_rebuild=False, chunk_size=50000):
     """
     Load a Glove/Fasttext text vectors file. The first call converts it into a float32
     .npy matrix plus a .vocab.txt word list next to it, later calls memory-map the matrix.
+    When the source directory is not writable and holds no valid sidecars (a read-only
+    mount), the file is parsed in memory instead of failing on the sidecar writes: no
+    caching happens then, but the same words, vectors and meta are returned.
     :return: (words, vectors, meta) with vectors of shape (len(words), dim) and meta
              holding the source signature, dim and the mean/std of all the values
     """
@@ -840,11 +844,63 @@ def load_word_vectors(vec_file, force_rebuild=False, chunk_size=50000):
         if meta["source"] != source:
             meta = None
     if meta is None:
-        meta = _convert_word_vectors(vec_file, npy_file, vocab_file, meta_file, source, chunk_size)
+        try:
+            meta = _convert_word_vectors(vec_file, npy_file, vocab_file, meta_file, source, chunk_size)
+        except OSError as error:
+            # EROFS is a plain OSError, not a PermissionError: a read-only mount raises it
+            if not isinstance(error, PermissionError) and error.errno not in (errno.EACCES, errno.EPERM, errno.EROFS):
+                raise
+            logger.info("Cannot write word-vector sidecars next to {} ({}), loading it in memory".format(
+                vec_file, error.strerror or error))
+            return _load_word_vectors_in_memory(vec_file, source)
 
     with open(vocab_file, encoding="utf8", newline="") as f:
         words = f.read().split("\n")[:-1]
     vectors = np.load(npy_file, mmap_mode="r")
+    return words, vectors, meta
+
+
+def _load_word_vectors_in_memory(vec_file, source):
+    """Parse a vectors file without sidecars, with the same validity rules as _convert_word_vectors."""
+    first = next(_read_vec_lines(vec_file), None)
+    if not first:
+        raise ValueError("No vectors found in {}".format(vec_file))
+    first = first.split(" ")
+    # Fasttext .vec files start with a "<count> <dim>" header line
+    has_header = len(first) == 2 and all(p.isdigit() for p in first)
+    dim = int(first[1]) if has_header else len(first) - 1
+    if dim < 1:
+        raise ValueError("No vectors found in {}".format(vec_file))
+
+    words, rows = [], []
+    lines = enumerate(_read_vec_lines(vec_file), start=1)
+    if has_header:
+        next(lines)
+    for line_no, line in lines:
+        # Split from the right: some Glove tokens contain spaces
+        parts = line.rsplit(" ", dim)
+        if not parts[0]:
+            continue
+        if len(parts) != dim + 1:
+            raise ValueError(
+                "Line {} of {} has {} values, expected {}".format(line_no, vec_file, len(parts) - 1, dim)
+            )
+        words.append(parts[0])
+        rows.append(parts[1:])
+    if not words:
+        raise ValueError("No vectors found in {}".format(vec_file))
+
+    vectors = np.array(rows, dtype=np.float32)
+    values = vectors.astype(np.float64)
+    n_values = len(words) * dim
+    mean = float(values.sum() / n_values)
+    meta = {
+        "source": source,
+        "dim": dim,
+        "count": len(words),
+        "mean": mean,
+        "std": float(np.sqrt(max(np.square(values).sum() / n_values - mean ** 2, 0.0))),
+    }
     return words, vectors, meta
 
 

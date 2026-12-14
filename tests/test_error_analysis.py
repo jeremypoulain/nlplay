@@ -18,7 +18,7 @@ from nlplay.experiments import (
     sequence_stats,
     truncation_impact,
 )
-from nlplay.features.sequence_encoders import WordEncoder
+from nlplay.features.sequence_encoders import ByteBPEEncoder, WordEncoder
 
 
 def _base_kwargs():
@@ -162,7 +162,6 @@ def test_sequence_stats_with_a_word_encoder():
 
 def test_sequence_stats_with_a_byte_bpe_encoder_has_no_unknowns():
     pytest.importorskip("tokenizers")
-    from nlplay.features.sequence_encoders import ByteBPEEncoder
 
     encoder = ByteBPEEncoder(vocab_size=64, min_frequency=1).fit(["good bad film story"] * 20)
     lengths, n_unknown = sequence_stats(encoder, ["good film", ""])
