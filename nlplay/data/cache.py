@@ -852,7 +852,7 @@ def load_word_vectors(vec_file, force_rebuild=False, chunk_size=50000):
                 raise
             logger.info("Cannot write word-vector sidecars next to {} ({}), loading it in memory".format(
                 vec_file, error.strerror or error))
-            return _load_word_vectors_in_memory(vec_file, source)
+            return _load_word_vectors_in_memory(vec_file, source, chunk_size)
 
     with open(vocab_file, encoding="utf8", newline="") as f:
         words = f.read().split("\n")[:-1]
@@ -860,8 +860,11 @@ def load_word_vectors(vec_file, force_rebuild=False, chunk_size=50000):
     return words, vectors, meta
 
 
-def _load_word_vectors_in_memory(vec_file, source):
-    """Parse a vectors file without sidecars, with the same validity rules as _convert_word_vectors."""
+def _load_word_vectors_in_memory(vec_file, source, chunk_size=50000):
+    """
+    Parse a vectors file without sidecars, with the same validity rules as _convert_word_vectors: rows are
+    parsed in chunks of chunk_size into one preallocated float32 array, so memory stays close to the result.
+    """
     first = next(_read_vec_lines(vec_file), None)
     if not first:
         raise ValueError("No vectors found in {}".format(vec_file))
@@ -871,11 +874,27 @@ def _load_word_vectors_in_memory(vec_file, source):
     dim = int(first[1]) if has_header else len(first) - 1
     if dim < 1:
         raise ValueError("No vectors found in {}".format(vec_file))
+    n_rows = -1 if has_header else 0
+    with open(vec_file, "rb") as f:
+        for _ in f:
+            n_rows += 1
 
-    words, rows = [], []
+    vectors = np.empty((max(n_rows, 0), dim), dtype=np.float32)
+    words, total, total_sq = [], 0.0, 0.0
+
+    def flush(chunk_words, tails):
+        nonlocal total, total_sq
+        values = np.array(" ".join(tails).split(" "), dtype=np.float32).reshape(-1, dim)
+        vectors[len(words) : len(words) + len(values)] = values
+        words.extend(chunk_words)
+        values = values.astype(np.float64)
+        total += values.sum()
+        total_sq += np.square(values).sum()
+
     lines = enumerate(_read_vec_lines(vec_file), start=1)
     if has_header:
         next(lines)
+    chunk_words, tails = [], []
     for line_no, line in lines:
         # Split from the right: some Glove tokens contain spaces
         parts = line.rsplit(" ", dim)
@@ -885,23 +904,27 @@ def _load_word_vectors_in_memory(vec_file, source):
             raise ValueError(
                 "Line {} of {} has {} values, expected {}".format(line_no, vec_file, len(parts) - 1, dim)
             )
-        words.append(parts[0])
-        rows.append(parts[1:])
+        chunk_words.append(parts[0])
+        tails.append(parts[1] if dim == 1 else " ".join(parts[1:]))
+        if len(chunk_words) == chunk_size:
+            flush(chunk_words, tails)
+            chunk_words, tails = [], []
+    if chunk_words:
+        flush(chunk_words, tails)
     if not words:
         raise ValueError("No vectors found in {}".format(vec_file))
 
-    vectors = np.array(rows, dtype=np.float32)
-    values = vectors.astype(np.float64)
     n_values = len(words) * dim
-    mean = float(values.sum() / n_values)
+    mean = total / n_values
     meta = {
         "source": source,
         "dim": dim,
         "count": len(words),
         "mean": mean,
-        "std": float(np.sqrt(max(np.square(values).sum() / n_values - mean ** 2, 0.0))),
+        "std": float(np.sqrt(max(total_sq / n_values - mean ** 2, 0.0))),
     }
-    return words, vectors, meta
+    # Blank lines are counted in n_rows but hold no vector
+    return words, vectors[: len(words)], meta
 
 
 def _read_vec_lines(vec_file):
