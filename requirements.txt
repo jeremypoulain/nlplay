@@ -11,7 +11,7 @@ requests>=2.31
 PyYAML>=6.0
 blingfire>=0.1.8
 beautifulsoup4>=4.12
-fasttext==0.9.2                  # last release, see the installation notes for NumPy 2
+fasttext==0.9.3                  # last release, see the installation notes for NumPy 2
 ninja>=1.11                      # just-in-time build of the SRU CUDA kernel
 tokenizers>=0.23.2,<1
 transformers>=5.16               # ModernBERT (Ettin), model_kwargs dtype, first release with tokenizers 0.23
