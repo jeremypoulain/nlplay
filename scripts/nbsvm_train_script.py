@@ -9,9 +9,16 @@ from nlplay.models.pytorch.trainer import PytorchModelTrainer
 
 logging.basicConfig(format='%(asctime)s %(message)s', level=logging.DEBUG, datefmt="%Y-%m-%d %H:%M:%S")
 
+# Text cleaning, when use_preprocessed_cache is True the cleaned csv files are
+# cached on disk after the first run and loaded directly on the next ones
+preprocess_func = base_cleaner
+use_preprocessed_cache = True
+
 # Input data files
 ds = DSManager(DS.IMDB.value)
-train_csv, test_csv, val_csv = ds.get_partition_paths()
+train_csv, val_csv, test_csv = ds.get_partition_paths(
+    preprocess_func if use_preprocessed_cache else None
+)
 
 # Model Parameters
 num_epochs = 3
@@ -26,19 +33,23 @@ num_workers = 1
 
 # Data preparation
 ds = NBSVMDatasetGenerator()
-r, train_ds, val_ds = ds.from_csv(train_file=train_csv, val_file=test_csv, ngram_range=ngram_range,
+train_ds, val_ds, test_ds = ds.from_csv(train_file=train_csv, val_file=val_csv, test_file=test_csv, val_size=0.1, ngram_range=ngram_range,
                                   max_features=max_features, stop_words=None,
-                                  preprocess_func=base_cleaner, preprocess_ncore=3, ds_max_seq=ds_max_seq)
+                                  preprocess_func=None if use_preprocessed_cache else preprocess_func, preprocess_ncore=3, ds_max_seq=ds_max_seq)
 # ds.to_numpy(input_folder + "/IMDB/")
-# r, train_ds, train_dl, test_ds, test_dl = ds.from_numpy(train_data_file=input_folder + "/IMDB/train_data_nbsvm.npz",
-#                                                         val_data_file=input_folder + "/IMDB/test_data_nbsvm.npz")
+# train_ds, val_ds, test_ds = ds.from_numpy(
+#     input_folder + "/IMDB/train_data_nbsvm.npz",
+#     val_data_file=input_folder + "/IMDB/val_data_nbsvm.npz",
+#     test_data_file=input_folder + "/IMDB/test_data_nbsvm.npz",
+# )
 
 # Model
-model = NBSVM(ds.vocab_size, ds.num_classes, r)
+# Naive Bayes log-count ratios of the training partition
+model = NBSVM(ds.vocab_size, ds.num_classes, ds.r)
 criterion = nn.CrossEntropyLoss()
 optimizer = torch.optim.Adam(model.parameters(), lr=lr, weight_decay=weight_decay)
 trainer = PytorchModelTrainer(model, criterion, optimizer,
-                              train_ds=train_ds, val_ds=val_ds,
+                              train_ds=train_ds, val_ds=val_ds, test_ds=test_ds,
                               batch_size=batch_size, n_workers=num_workers, epochs=num_epochs)
 trainer.train_evaluate()
 # num_epochs = 3

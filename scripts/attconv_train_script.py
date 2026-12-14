@@ -12,9 +12,16 @@ logging.basicConfig(
     format="%(asctime)s %(message)s", level=logging.DEBUG, datefmt="%Y-%m-%d %H:%M:%S"
 )
 
+# Text cleaning, when use_preprocessed_cache is True the cleaned csv files are
+# cached on disk after the first run and loaded directly on the next ones
+preprocess_func = base_cleaner
+use_preprocessed_cache = True
+
 # Input data files
 ds = DSManager(DS.IMDB.value)
-train_csv, test_csv, val_csv = ds.get_partition_paths()
+train_csv, val_csv, test_csv = ds.get_partition_paths(
+    preprocess_func if use_preprocessed_cache else None
+)
 lm = WordVectorsManager(WV.GLOVE_EN6B_100.value)
 pretrained_vec = lm.get_wv_path()
 
@@ -22,6 +29,7 @@ pretrained_vec = lm.get_wv_path()
 num_epochs = 40
 batch_size = 64
 ngram_range = (1, 1)
+stop_words = None  # kept: a sequence model reads word order and negations ("not", "no", "never")
 max_features = 20000
 max_seq = 200
 embedding_size = 100
@@ -35,12 +43,12 @@ num_workers = 1
 
 # Data preparation
 ds = DSGenerator()
-train_ds, val_ds = ds.from_csv(
+train_ds, val_ds, test_ds = ds.from_csv(
     train_file=train_csv,
-    val_file=test_csv,
-    ngram_range=ngram_range,
+    val_file=val_csv, test_file=test_csv, val_size=0.1,
+    ngram_range=ngram_range, stop_words=stop_words,
     max_features=max_features,
-    preprocess_func=base_cleaner,
+    preprocess_func=None if use_preprocessed_cache else preprocess_func,
     preprocess_ncore=3,
     ds_max_seq=max_seq,
 )
@@ -64,7 +72,6 @@ model = AttentiveConvNet(
     dropout=dropout,
     pretrained_vec=vecs,
     update_embedding=True,
-    apply_sm=False,
 )
 
 criterion = nn.CrossEntropyLoss()
@@ -74,7 +81,7 @@ trainer = PytorchModelTrainer(
     criterion,
     optimizer,
     train_ds=train_ds,
-    val_ds=val_ds,
+    val_ds=val_ds, test_ds=test_ds,
     batch_size=batch_size,
     n_workers=num_workers,
     epochs=num_epochs,
