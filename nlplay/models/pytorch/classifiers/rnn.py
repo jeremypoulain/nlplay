@@ -7,14 +7,16 @@ Title    : Neural architectures for named entity recognition - 2016 (BiLSTM)
 Authors  : Guillaume Lample, Miguel Ballesteros, Sandeep Subramanian, Kazuya Kawakami, Chris Dyer
 Papers   : https://arxiv.org/abs/1603.01360
 
-Title    : Neural Machine Translation by Jointly Learning to Align and Translate - 2014 (GRU)
-Authors  : Dzmitry Bahdanau, Kyunghyun Cho, Yoshua Bengio
-Papers   : https://arxiv.org/abs/1409.0473
+Title    : Learning Phrase Representations using RNN Encoder-Decoder for Statistical Machine Translation - 2014 (GRU)
+Authors  : Kyunghyun Cho, Bart van Merrienboer, Caglar Gulcehre, Dzmitry Bahdanau, Fethi Bougares, Holger Schwenk,
+           Yoshua Bengio
+Papers   : https://arxiv.org/abs/1406.1078
 """
 import torch
 import torch.nn.functional as F
 import torch.nn as nn
 from torch.nn import init
+from nlplay.models.pytorch.utils import copy_pretrained_vectors, padding_mask, reset_padding_embedding, run_packed_rnn
 
 
 class RNN(nn.Module):
@@ -29,9 +31,8 @@ class RNN(nn.Module):
         bidirectional: bool = False,
         dropout: float = 0.2,
         pretrained_vec=None,
-        update_embedding: bool = False,
+        update_embedding: bool = True,
         padding_idx: int = 0,
-        apply_sm: bool = True
     ):
         """
         Args:
@@ -41,9 +42,9 @@ class RNN(nn.Module):
             hidden_size: (int) :
             num_layers: (int) :
             bidirectional: (bool) :
-            dropout (float) : default 0.2; drop out rate applied to the embedding layer
+            dropout (float) : default 0.2; dropout rate applied between recurrent layers and to the final state
             pretrained_vec (nd.array): default None : numpy matrix containing pretrained word vectors
-            update_embedding: bool = True, (boolean) : default False : option to freeze/don't train embedding layer
+            update_embedding (boolean) : default True : train (True) or freeze (False) the embedding layer
             padding_idx (int): default 0; Embedding will not use this index
         """
         super().__init__()
@@ -52,7 +53,6 @@ class RNN(nn.Module):
         self.rnn_encoder = None
         self.bidirectional = bidirectional
         self.dropout = dropout
-        self.apply_sm = apply_sm
 
         self.pretrained_vec = pretrained_vec
         self.embedding = nn.Embedding(
@@ -61,11 +61,11 @@ class RNN(nn.Module):
             padding_idx=padding_idx,
         )
         if self.pretrained_vec is not None:
-            self.embedding.weight.data.copy_(torch.from_numpy(self.pretrained_vec))
+            copy_pretrained_vectors(self.embedding.weight, self.pretrained_vec)
         else:
             init.xavier_uniform_(self.embedding.weight)
-        if update_embedding:
-            self.embedding.weight.requires_grad = update_embedding
+        reset_padding_embedding(self.embedding)
+        self.embedding.weight.requires_grad = update_embedding
 
         if bidirectional:
             h_size = hidden_size * 2
@@ -77,6 +77,7 @@ class RNN(nn.Module):
                 input_size=embedding_size,
                 hidden_size=hidden_size,
                 num_layers=num_layers,
+                dropout=dropout if num_layers > 1 else 0.0,
                 batch_first=True,
                 bidirectional=bidirectional,
             )
@@ -86,23 +87,21 @@ class RNN(nn.Module):
                 input_size=embedding_size,
                 hidden_size=hidden_size,
                 num_layers=num_layers,
+                dropout=dropout if num_layers > 1 else 0.0,
                 batch_first=True,
                 bidirectional=bidirectional,
             )
         else:
-            raise NotImplementedError
+            raise ValueError(f"Unknown rnn_type: {self.rnn_type}")
 
         self.fc1 = nn.Linear(h_size, num_classes)
 
     def forward(self, x):
         embeddings = self.embedding(x)
 
-        # https://pytorch.org/docs/stable/nn.html#torch.nn.LSTM
+        # Packed sequences, so that the final states are the ones of the last real tokens
         # If (h_0, c_0) is not provided, both h_0 and c_0 default to zero
-        if self.rnn_type == "gru":
-            output, h_n = self.rnn_encoder(embeddings)
-        else:
-            output, (h_n, c_n) = self.rnn_encoder(embeddings)
+        _, h_n, _ = run_packed_rnn(self.rnn_encoder, embeddings, padding_mask(x, self.embedding.padding_idx))
 
         # Take the output of last RNN hidden layer(s)
         if self.bidirectional:
@@ -112,10 +111,8 @@ class RNN(nn.Module):
 
         # Apply dropout regularization
         if self.dropout > 0.0:
-            out = F.dropout(out, p=self.dropout)
+            out = F.dropout(out, p=self.dropout, training=self.training)
 
         out = self.fc1(out)
-        if self.apply_sm:
-            out = F.log_softmax(out, dim=1)
 
         return out

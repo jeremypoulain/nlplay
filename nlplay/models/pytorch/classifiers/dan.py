@@ -3,9 +3,9 @@ Title    : Deep Unordered Composition Rivals Syntactic Methods for Text Classifi
 Authors  : Mohit Iyyer and Varun Manjunatha and Jordan Boyd-Graber and Hal
 Papers   : https://people.cs.umass.edu/~miyyer/pubs/2015_acl_dan.pdf
 """
-import torch
 import torch.nn as nn
 from torch.nn import functional as F, init
+from nlplay.models.pytorch.utils import copy_pretrained_vectors, masked_mean, padding_mask, reset_padding_embedding
 
 
 class DAN2L(nn.Module):
@@ -19,10 +19,8 @@ class DAN2L(nn.Module):
         drop_out: float = 0.2,
         pretrained_vec=None,
         freeze_embedding: bool = False,
-        apply_sm: bool = True
     ):
         super(DAN2L, self).__init__()
-        self.apply_sm = apply_sm
         self.pretrained_vec = pretrained_vec
         self.embedding = nn.Embedding(
             num_embeddings=vocabulary_size,
@@ -31,9 +29,10 @@ class DAN2L(nn.Module):
         )
 
         if self.pretrained_vec is not None:
-            self.embedding.weight.data.copy_(torch.from_numpy(self.pretrained_vec))
+            copy_pretrained_vectors(self.embedding.weight, self.pretrained_vec)
         else:
             init.xavier_uniform_(self.embedding.weight)
+        reset_padding_embedding(self.embedding)
         if freeze_embedding:
             self.embedding.weight.requires_grad = False
 
@@ -44,7 +43,7 @@ class DAN2L(nn.Module):
         self.fc2 = nn.Linear(hidden_size, num_classes)
 
     def forward(self, x):
-        x = self.embedding(x).mean(dim=1)
+        x = masked_mean(self.embedding(x), padding_mask(x, self.embedding.padding_idx))
 
         if self.drop_out > 0.0:
             x = self.dropout1(x)
@@ -55,8 +54,6 @@ class DAN2L(nn.Module):
 
         out = self.fc2(x)
 
-        if self.apply_sm:
-            out = F.log_softmax(out, dim=1)
 
         return out
 
@@ -78,10 +75,8 @@ class DAN3L(nn.Module):
         drop_out: float = 0.2,
         pretrained_vec=None,
         freeze_embedding: bool = False,
-        apply_sm: bool = True
     ):
         super(DAN3L, self).__init__()
-        self.apply_sm = apply_sm
         self.pretrained_vec = pretrained_vec
         self.embedding = nn.Embedding(
             num_embeddings=vocabulary_size,
@@ -90,9 +85,10 @@ class DAN3L(nn.Module):
         )
 
         if self.pretrained_vec is not None:
-            self.embedding.weight.data.copy_(torch.from_numpy(self.pretrained_vec))
+            copy_pretrained_vectors(self.embedding.weight, self.pretrained_vec)
         else:
             init.xavier_uniform_(self.embedding.weight)
+        reset_padding_embedding(self.embedding)
         if freeze_embedding:
             self.embedding.weight.requires_grad = False
 
@@ -105,7 +101,7 @@ class DAN3L(nn.Module):
         self.fc3 = nn.Linear(int(hidden_size ), num_classes)
 
     def forward(self, x):
-        x = self.embedding(x).mean(dim=1)
+        x = masked_mean(self.embedding(x), padding_mask(x, self.embedding.padding_idx))
         if self.drop_out > 0.0:
             x = self.dropout1(x)
 
@@ -119,7 +115,5 @@ class DAN3L(nn.Module):
 
         out = self.fc3(x)
 
-        if self.apply_sm:
-            out = F.log_softmax(out, dim=1)
 
         return out

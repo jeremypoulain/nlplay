@@ -7,7 +7,14 @@ Papers   : https://arxiv.org/pdf/1805.09843.pdf
 import torch
 import torch.nn as nn
 from torch.nn import functional as F, init
-from nlplay.models.pytorch.utils import get_activation_func
+from nlplay.models.pytorch.utils import (
+    copy_pretrained_vectors,
+    get_activation_module,
+    masked_max,
+    masked_mean,
+    padding_mask,
+    reset_padding_embedding,
+)
 
 
 class SWEM(nn.Module):
@@ -24,16 +31,16 @@ class SWEM(nn.Module):
         padding_idx: int = 0,
         pretrained_vec=None,
         update_embedding: bool = True,
-        apply_sm: bool = True
     ):
         """
         Args:
             num_classes (int) : number of classes
             vocabulary_size (int): number of items in the vocabulary
             embedding_size (int): size of the embeddings
-            swem_mode (str):
+            swem_mode (str): "avg", "max", "concat" or "hier"
+            swem_window (int): window size of the "hier" mode local average pooling
             activation_function (str)
-            drop_out (float) : default 0.2; drop out rate applied to the embedding layer
+            drop_out (float) : default 0.2; dropout rate applied to the pooled representation
             padding_idx (int): default 0; Embedding will not use this index
             pretrained_vec (nd.array): default None : numpy matrix containing pretrained word vectors
             update_embedding (boolean) : default True : train or freeze the embedding layer
@@ -41,9 +48,10 @@ class SWEM(nn.Module):
         """
         super(SWEM, self).__init__()
 
+        if swem_window < 1:
+            raise ValueError("swem_window must be at least 1")
         self.swem_mode = swem_mode
         self.swem_window = swem_window
-        self.apply_sm = apply_sm
         self.drop_out = drop_out
         self.pretrained_vec = pretrained_vec
         self.embedding_size = embedding_size
@@ -54,57 +62,58 @@ class SWEM(nn.Module):
         )
 
         if self.pretrained_vec is not None:
-            self.embedding.weight.data.copy_(torch.from_numpy(self.pretrained_vec))
+            copy_pretrained_vectors(self.embedding.weight, self.pretrained_vec)
         else:
             init.xavier_uniform_(self.embedding.weight)
-        if update_embedding:
-            self.embedding.weight.requires_grad = update_embedding
+        reset_padding_embedding(self.embedding)
+        self.embedding.weight.requires_grad = update_embedding
 
         if self.swem_mode == "concat":
             in_size = embedding_size * 2
         else:
             in_size = embedding_size
 
-        # TODO : the AdaptiveAvgPool1d only allows to use a swem_window=2 aka bigram
-        self.hier_pool = nn.AdaptiveAvgPool1d(self.embedding_size)
-
         self.fc1 = nn.Linear(in_size, hidden_size)
-        self.activation = get_activation_func(activation_function.lower())
+        self.activation = get_activation_module(activation_function.lower())
         self.fc2 = nn.Linear(hidden_size, out_features=num_classes)
 
     def forward(self, x):
+        mask = padding_mask(x, self.embedding.padding_idx)
         x_embedding = self.embedding(x)
 
+        # All poolings are computed over real tokens only
         if self.swem_mode == "avg":
             # apply global average pooling only
-            x_embedding = x_embedding.mean(dim=1)
+            x_embedding = masked_mean(x_embedding, mask)
 
         elif self.swem_mode == "max":
             # apply global max pooling only
-            x_embedding, _ = torch.max(x_embedding, dim=1)
+            x_embedding = masked_max(x_embedding, mask)
 
         elif self.swem_mode == "concat":
-            # apply global average pooling
-            x1 = x_embedding.mean(dim=1)
-            # apply global max pooling
-            x2, _ = torch.max(x_embedding, dim=1)
-            # concat average & max pooling
-            x_embedding = torch.cat((x1, x2), dim=1)
+            # concat global average & max pooling
+            x_embedding = torch.cat((masked_mean(x_embedding, mask), masked_max(x_embedding, mask)), dim=1)
 
         elif self.swem_mode == "hier":
-            # Rearrange the embedding shape to perform the AdaptiveAvgPool1d
-            x_embedding = x_embedding.permute(0, 2, 1)
-            x_embedding = self.hier_pool(x_embedding).permute(0, 2, 1)
-            # Apply global max-pooling operation on top of the representations for every window
-            x_embedding, _ = torch.max(x_embedding, dim=1)
+            short_mean = masked_mean(x_embedding, mask)
+            if x.size(1) < self.swem_window:
+                x_embedding = short_mean
+            else:
+                weights = mask.unsqueeze(1).to(x_embedding.dtype)
+                windows = F.avg_pool1d(x_embedding.transpose(1, 2) * weights, self.swem_window, stride=1)
+                counts = F.avg_pool1d(weights, self.swem_window, stride=1).squeeze(1)
+                full = counts > 1.0 - 1e-6
+                pooled = masked_max(windows.transpose(1, 2), full)
+                x_embedding = torch.where(full.any(dim=1, keepdim=True), pooled, short_mean)
+
+        else:
+            raise ValueError(f"Unknown swem_mode: {self.swem_mode}")
 
         if self.drop_out > 0.0:
-            x_embedding = F.dropout(x_embedding, self.drop_out)
+            x_embedding = F.dropout(x_embedding, self.drop_out, training=self.training)
 
         h_layer = self.fc1(x_embedding)
         h_layer = self.activation(h_layer)
         out = self.fc2(h_layer)
-        if self.apply_sm:
-            out = F.log_softmax(out, dim=1)
 
         return out

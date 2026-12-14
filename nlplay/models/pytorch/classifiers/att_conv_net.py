@@ -13,7 +13,7 @@ from nlplay.models.pytorch.layers.layers import (
     AdditiveAttention2D,
     DotProductAttention,
 )
-from nlplay.models.pytorch.utils import init_tensor
+from nlplay.models.pytorch.utils import copy_pretrained_vectors, warn_unused_device, compact_padding, init_tensor, masked_max, reset_padding_embedding
 
 
 class AttentiveConvNet(nn.Module):
@@ -30,21 +30,26 @@ class AttentiveConvNet(nn.Module):
         pretrained_vec=None,
         update_embedding: bool = True,
         pad_index=0,
-        apply_sm: bool = True,
-        device: str = "cuda",
+        device: str | None = None,
     ):
+        """
+        :param device: deprecated and unused, kept for backward compatibility, weights follow the module device.
+        """
         super().__init__()
 
         self.hidden_size = hidden_size
+        if attentive_conv_net_type.upper() not in {"LIGHT", "ADVANCED"}:
+            raise ValueError(f"Unknown attentive_conv_net_type: {attentive_conv_net_type}")
+        if margin_size < 1 or margin_size % 2 == 0:
+            raise ValueError("margin_size must be positive and odd")
         self.attentive_conv_net_type = attentive_conv_net_type.upper()
         self.attention_type = attention_type.upper()
         self.margin_size = margin_size
-        assert self.margin_size % 2 == 1, "AttentiveConvNet margin size should be odd!"
         self.radius = int(self.margin_size / 2)
 
         self.embedding_dim = embedding_dim
         self.attention_dim = self.embedding_dim
-        self.apply_sm = apply_sm
+        warn_unused_device(device, "AttentiveConvNet")
         self.device = device
 
         self.embedding = nn.Embedding(
@@ -54,11 +59,11 @@ class AttentiveConvNet(nn.Module):
         )
         self.pretrained_vec = pretrained_vec
         if self.pretrained_vec is not None:
-            self.embedding.weight.data.copy_(torch.from_numpy(self.pretrained_vec))
+            copy_pretrained_vectors(self.embedding.weight, self.pretrained_vec)
         else:
             init.xavier_uniform_(self.embedding.weight)
-        if update_embedding:
-            self.embedding.weight.requires_grad = update_embedding
+        reset_padding_embedding(self.embedding)
+        self.embedding.weight.requires_grad = update_embedding
 
         if self.attentive_conv_net_type == "ADVANCED":
             self.attention_dim *= 2
@@ -77,18 +82,18 @@ class AttentiveConvNet(nn.Module):
         if self.attention_type == "DOT":
             self.dot_product_attention = DotProductAttention(1.0)
         elif self.attention_type == "BILINEAR":
-            self.bilinear_matrix = init_tensor(
-                torch.empty(self.attention_dim, self.attention_dim)
-            ).to(device)
+            self.bilinear_matrix = nn.Parameter(
+                init_tensor(torch.empty(self.attention_dim, self.attention_dim))
+            )
             self.dot_product_attention = DotProductAttention(1.0)
         elif self.attention_type == "ADDITIVE_PROJECTION":
             self.additive_projection = AdditiveAttention2D(self.attention_dim)
         else:
             raise TypeError("Unsupported AttentionType: %s." % self.attention_type)
 
-        self.attentive_conv = init_tensor(
-            torch.empty(self.attention_dim, self.embedding_dim)
-        ).to(device)
+        self.attentive_conv = nn.Parameter(
+            init_tensor(torch.empty(self.attention_dim, self.embedding_dim))
+        )
         self.x_conv = torch.nn.Sequential(
             torch.nn.Conv1d(
                 self.embedding_dim,
@@ -98,13 +103,13 @@ class AttentiveConvNet(nn.Module):
             ),
             torch.nn.Tanh(),
         )
-        self.bias = torch.zeros([self.embedding_dim]).to(device)
-        self.hidden1_matrix = init_tensor(
-            torch.empty(self.embedding_dim, self.hidden_size)
-        ).to(device)
-        self.hidden2_matrix = init_tensor(
-            torch.empty(self.hidden_size, self.hidden_size)
-        ).to(device)
+        self.bias = nn.Parameter(torch.zeros([self.embedding_dim]))
+        self.hidden1_matrix = nn.Parameter(
+            init_tensor(torch.empty(self.embedding_dim, self.hidden_size))
+        )
+        self.hidden2_matrix = nn.Parameter(
+            init_tensor(torch.empty(self.hidden_size, self.hidden_size))
+        )
 
         self.dropout = torch.nn.Dropout(dropout)
         self.fc1 = torch.nn.Linear(
@@ -126,7 +131,12 @@ class AttentiveConvNet(nn.Module):
 
     def forward(self, x):
 
+        x, mask = compact_padding(x, self.embedding.padding_idx)
         embedding = self.embedding(x)
+        if x.size(1) == 0:
+            embedding = F.pad(embedding, (0, 0, 0, 1))
+            mask = F.pad(mask, (0, 1), value=False)
+        embedding = embedding.masked_fill(~mask.unsqueeze(2), 0)
 
         if self.attentive_conv_net_type == "LIGHT":
             x_multi_granularity, a_multi_granularity, x_beneficiary = (
@@ -150,6 +160,7 @@ class AttentiveConvNet(nn.Module):
             )
 
             x_beneficiary = self.beneficiary_highway(embedding).permute(0, 2, 1)
+            x_beneficiary = x_beneficiary.masked_fill(~mask.unsqueeze(2), 0)
         else:
             raise TypeError(
                 "Unsupported AttentiveConvNetType: %s." % self.attentive_conv_net_type
@@ -157,33 +168,27 @@ class AttentiveConvNet(nn.Module):
 
         if self.attention_type == "DOT":
             attentive_context = self.dot_product_attention(
-                x_multi_granularity, a_multi_granularity, a_multi_granularity
+                x_multi_granularity, a_multi_granularity, a_multi_granularity, key_mask=mask,
             )
         elif self.attention_type == "BILINEAR":
             x_trans = x_multi_granularity.matmul(self.bilinear_matrix)
             attentive_context = self.dot_product_attention(
-                x_trans, a_multi_granularity, a_multi_granularity
+                x_trans, a_multi_granularity, a_multi_granularity, key_mask=mask,
             )
         elif self.attention_type == "ADDITIVE_PROJECTION":
             attentive_context = self.additive_projection(
-                a_multi_granularity, x_multi_granularity
+                x_multi_granularity, a_multi_granularity, key_mask=mask,
             )
 
         attentive_conv = attentive_context.matmul(self.attentive_conv)
         x_conv = self.x_conv(x_beneficiary.permute(0, 2, 1)).permute(0, 2, 1)
-        attentive_convolution = torch.tanh(attentive_conv + x_conv + self.bias).permute(
-            0, 2, 1
-        )
-        hidden = torch.nn.functional.max_pool1d(
-            attentive_convolution, kernel_size=attentive_convolution.size()[-1]
-        ).squeeze()
+        attentive_convolution = torch.tanh(attentive_conv + x_conv + self.bias)
+        hidden = masked_max(attentive_convolution, mask)
         hidden1 = hidden.matmul(self.hidden1_matrix)
         hidden2 = hidden1.matmul(self.hidden2_matrix)
         hidden_layer = torch.cat([hidden, hidden1, hidden2], 1)
 
-        out = self.dropout(self.fc1(hidden_layer))
+        out = self.fc1(self.dropout(hidden_layer))
 
-        if self.apply_sm:
-            out = F.log_softmax(out, dim=1)
 
         return out

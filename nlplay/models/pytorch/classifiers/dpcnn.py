@@ -7,6 +7,7 @@ Source   : https://github.com/Tencent/NeuralNLP-NeuralClassifier/blob/master/mod
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
+from nlplay.models.pytorch.utils import copy_pretrained_vectors, compact_padding, masked_max, reset_padding_embedding
 
 
 class DPCNN(nn.Module):
@@ -23,12 +24,10 @@ class DPCNN(nn.Module):
         pretrained_vec=None,
         update_embedding: bool = True,
         pad_index: int = 0,
-        apply_sm: bool = True,
     ):
         super(DPCNN, self).__init__()
 
         self.num_classes = num_classes
-        self.apply_sm = apply_sm
         self.vocabulary_size = vocabulary_size
         self.embedding_size = embedding_size
         self.pretrained_vec = pretrained_vec
@@ -38,7 +37,8 @@ class DPCNN(nn.Module):
             self.vocabulary_size, self.embedding_size, padding_idx=pad_index
         )
         if pretrained_vec is not None:
-            self.embedding.weight.data.copy_(torch.from_numpy(self.pretrained_vec))
+            copy_pretrained_vectors(self.embedding.weight, self.pretrained_vec)
+        reset_padding_embedding(self.embedding)
         self.embedding.weight.requires_grad = self.update_embedding
 
         self.num_kernels = num_kernels
@@ -46,7 +46,8 @@ class DPCNN(nn.Module):
         self.kernel_size = kernel_size
 
         self.radius = int(self.kernel_size / 2)
-        assert self.kernel_size % 2 == 1, "DPCNN kernel size should be odd!"
+        if self.kernel_size % 2 != 1:
+            raise ValueError("DPCNN kernel size should be odd")
 
         self.convert_conv = torch.nn.Sequential(
             torch.nn.Conv1d(
@@ -82,24 +83,33 @@ class DPCNN(nn.Module):
         self.fc1 = torch.nn.Linear(self.num_kernels, self.num_classes)
 
     def forward(self, x):
-        embedding = self.embedding(x)
-        embedding = embedding.permute(0, 2, 1)
+        x, mask = compact_padding(x, self.embedding.padding_idx)
+        embedding = self.embedding(x).transpose(1, 2)
+        mask = mask.unsqueeze(1)
+        if x.size(1) == 0:
+            embedding = F.pad(embedding, (0, 1))
+            mask = F.pad(mask, (0, 1), value=False)
+        embedding = embedding.masked_fill(~mask, 0)
 
-        conv_embedding = self.convert_conv(embedding)
-        conv_features = self.convs[0](conv_embedding)
-        conv_features = conv_embedding + conv_features
+        conv_features = self.convert_conv(embedding).masked_fill(~mask, 0)
+        for i, block in enumerate(self.convs):
+            if i:
+                # Anchor windows at the first token and include the final
+                # partial window regardless of the batch's padded width.
+                right = (0, self.kernel_size - 1)
+                conv_features = F.max_pool1d(
+                    F.pad(conv_features.masked_fill(~mask, float("-inf")), right, value=float("-inf")),
+                    self.kernel_size, self.pooling_stride,
+                )
+                mask = mask[:, :, ::self.pooling_stride]
+                conv_features = conv_features.masked_fill(~mask, 0)
+            residual = conv_features
+            for layer in block:
+                conv_features = layer(conv_features).masked_fill(~mask, 0)
+            conv_features = residual + conv_features
 
-        for i in range(1, len(self.convs)):
-            block_features = F.max_pool1d(
-                conv_features, self.kernel_size, self.pooling_stride
-            )
-            conv_features = self.convs[i](block_features)
-            conv_features = conv_features + block_features
+        doc_embedding = masked_max(conv_features.transpose(1, 2), mask.squeeze(1))
 
-        doc_embedding = F.max_pool1d(conv_features, conv_features.size(2)).squeeze()
-
-        out = self.dropout(self.fc1(doc_embedding))
-        if self.apply_sm:
-            out = F.log_softmax(out, dim=1)
+        out = self.fc1(self.dropout(doc_embedding))
 
         return out

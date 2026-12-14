@@ -5,8 +5,6 @@ Papers   : https://arxiv.org/pdf/1509.01626v3.pdf
 """
 import torch
 import torch.nn as nn
-import torch.nn.functional as F
-from torch.nn import init
 
 
 class CharCNN_Zhang(nn.Module):
@@ -18,9 +16,14 @@ class CharCNN_Zhang(nn.Module):
         max_seq_len: int = 1014,
         dropout: float = 0.5,
         dropout_input: float = 0.0,
-        apply_sm: bool = True
     ):
         super(CharCNN_Zhang, self).__init__()
+        if model_mode not in {"small", "large"}:
+            raise ValueError(f"Unknown model_mode: {model_mode}")
+        if max_seq_len < 123:
+            raise ValueError("max_seq_len must be at least 123")
+        self.max_seq_len = max_seq_len
+        self.vocabulary_size = vocabulary_size
         if model_mode == "small":
             out_channels = 256
             linear_out_dim = 1024
@@ -28,7 +31,6 @@ class CharCNN_Zhang(nn.Module):
             out_channels = 1024
             linear_out_dim = 2048
 
-        self.apply_sm = apply_sm
         self.dropout_input = nn.Dropout(dropout_input)
 
         # Definition of the 6 Convolution layers
@@ -65,37 +67,43 @@ class CharCNN_Zhang(nn.Module):
             nn.MaxPool1d(kernel_size=3),
         )
 
-        # Definition of the output dimension of conv6 layer
-        # As per paper => l6 = (l0 − 96) / 27
-        conv_dim = (max_seq_len - 96) / 27
-        conv_dim = int(conv_dim * out_channels)
+        # Output dimension of conv6 layer, the paper formula l6 = (l0 - 96) / 27 is only exact
+        # when the pooled lengths divide evenly, so it is measured on a dummy input instead
+        with torch.no_grad():
+            conv_dim = self._conv_features(torch.zeros(1, vocabulary_size, max_seq_len)).size(1)
 
         # Definition of the 3 Fully-connected layers
-        self.fc1 = nn.Sequential(nn.Linear(conv_dim, linear_out_dim), nn.Dropout(dropout))
-        self.fc2 = nn.Sequential(nn.Linear(linear_out_dim, linear_out_dim), nn.Dropout(dropout))
+        self.fc1 = nn.Sequential(nn.Linear(conv_dim, linear_out_dim), nn.ReLU(), nn.Dropout(dropout))
+        self.fc2 = nn.Sequential(nn.Linear(linear_out_dim, linear_out_dim), nn.ReLU(), nn.Dropout(dropout))
         self.fc3 = nn.Linear(linear_out_dim, num_classes)
 
-    def forward(self, x):
-
-        # get a tensor in the form of [Batch_size,Vocab_size,max_seq_len]
-        x = x.transpose(1, 2)
-
-        # forward pass - 6 Convolution layers
+    def _conv_features(self, x):
         x = self.conv1(x)
         x = self.conv2(x)
         x = self.conv3(x)
         x = self.conv4(x)
         x = self.conv5(x)
         x = self.conv6(x)
+        return x.flatten(1)
 
-        # forward pass - 3 Fully-connected layers
-        x = x.view(x.size(0), -1)
-        x = self.dropout_input(x)
+    def forward(self, x):
+
+        if x.ndim == 2 and x.size(1) == self.max_seq_len and x.dtype in (torch.int32, torch.int64):
+            # The last id is the blank sentinel. Scatter directly into float
+            # features to avoid materializing a dense integer one-hot tensor.
+            ids = x.long().unsqueeze(2)
+            features = self.conv1[0].weight.new_zeros((*x.shape, self.vocabulary_size + 1))
+            x = features.scatter_(2, ids, 1.0)[:, :, :self.vocabulary_size]
+        if x.ndim != 3 or x.shape[1:] != (self.max_seq_len, self.vocabulary_size):
+            raise ValueError("expected fixed-length character ids or dense character vectors")
+        # Transpose [batch, length, vocabulary] to convolution layout.
+        x = self.dropout_input(x.transpose(1, 2))
+
+        # forward pass - 6 Convolution layers, then 3 Fully-connected layers
+        x = self._conv_features(x)
         x = self.fc1(x)
         x = self.fc2(x)
         out = self.fc3(x)
 
-        if self.apply_sm:
-            out = F.log_softmax(out, dim=1)
 
         return out
