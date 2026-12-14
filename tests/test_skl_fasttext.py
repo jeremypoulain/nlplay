@@ -17,6 +17,7 @@ def _corpus(labels):
 
 @pytest.mark.parametrize("labels", [[2, 0, 1], ["pos", "neg", "neutral"]])
 def test_probabilities_are_aligned_with_classes(labels, tmp_path):
+    pytest.importorskip("fasttext")  # optional extra (nlplay[fasttext]), imported lazily by the classifier
     X, y = _corpus(labels)
     clf = FastTextClassifier(epoch=20, lr=0.5, thread=1, bucket=1000, verbose=0).fit(X, y)
     assert list(clf.classes_) == sorted(labels) and clf.classes_.dtype == y.dtype
@@ -36,6 +37,7 @@ def test_probabilities_are_aligned_with_classes(labels, tmp_path):
 
 
 def test_fasttext_compressed_round_trip_preserves_labels_and_text_handling(tmp_path):
+    pytest.importorskip("fasttext")  # optional extra (nlplay[fasttext]), imported lazily by the classifier
     wrapper = FastTextClassifier(label="TAG_", dim=8, bucket=1000, thread=1, verbose=0)
     assert is_classifier(wrapper)
     with pytest.raises(NotFittedError):
@@ -48,9 +50,14 @@ def test_fasttext_compressed_round_trip_preserves_labels_and_text_handling(tmp_p
     assert wrapper.predict([]).shape == (0,)
     assert wrapper.predict_proba([]).shape == (0, 2)
 
+    with np.errstate(divide="ignore"):
+        np.testing.assert_allclose(wrapper.predict_log_proba(X), np.log(wrapper.predict_proba(X)))
+    assert wrapper.__sklearn_tags__().input_tags.string
+
     path = tmp_path / "model.bin.gz"
     wrapper.save_model(path)
-    restored = FastTextClassifier().load_model(path)
+    restored = FastTextClassifier.load(path, verbose=0)
+    assert restored.verbose == 0
     assert restored.classes_.dtype == labels.dtype
     np.testing.assert_array_equal(restored.classes_, [2, 10])
     np.testing.assert_array_equal(restored.predict(X), wrapper.predict(X))

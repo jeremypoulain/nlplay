@@ -2,8 +2,14 @@ import sys
 
 import numpy as np
 import pytest
-from safetensors.numpy import save_file
 from sklearn.base import clone
+
+# The fixtures below build real tokenizer.json / model.safetensors checkpoints, so the whole module
+# needs the [hf] extra; without it, collection must skip instead of failing (the encoder itself
+# imports those packages lazily).
+pytest.importorskip("tokenizers")
+pytest.importorskip("safetensors")
+from safetensors.numpy import save_file
 from tokenizers import Tokenizer, models, pre_tokenizers, processors
 
 from nlplay.features import model2vec

@@ -1,0 +1,38 @@
+"""PyTorch classifiers, e.g. ``from nlplay.models.pytorch.classifiers import TextCNN`` (imported on first use)."""
+
+from nlplay.utils.lazy_exports import lazy_exports
+
+__all__, __getattr__, __dir__ = lazy_exports(__name__, {
+    "AttentiveConvNet": ".att_conv_net",
+    "CharCNN_Zhang": ".charcnn",
+    "CustomRNN": ".custom_rnn",
+    "DAN2L": ".dan",
+    "DAN3L": ".dan",
+    "DPCNN": ".dpcnn",
+    "ESIM": ".esim",
+    "EttinClassifier": ".ettin",
+    "EXAM": ".exam",
+    "EXAMTextPredictor": ".exam",
+    "PytorchFastText": ".fasttext",
+    "HashedFastText": ".fasttext_hashed",
+    "LEAM": ".leam",
+    "SMLinearModel": ".linear",
+    "LinearSVM": ".linear_svm",
+    "LinearSGD": ".linear_svm",
+    "MinGRUClassifier": ".mingru",
+    "MinGRUBlockClassifier": ".mingru",
+    "MinLSTMClassifier": ".minlstm",
+    "MinLSTMBlockClassifier": ".minlstm",
+    "MLP": ".mlp",
+    "ModernEncoderClassifier": ".modern_encoder",
+    "NBSVM": ".nbsvm",
+    "CrossEncoder": ".pair_encoder",
+    "BiEncoder": ".pair_encoder",
+    "QRNN": ".qrnn",
+    "TextRCNN": ".rcnn",
+    "RNN": ".rnn",
+    "SRUClassifier": ".sru.sru_model",
+    "SRUppClassifier": ".sru.srupp_model",
+    "SWEM": ".swem",
+    "TextCNN": ".textcnn",
+})

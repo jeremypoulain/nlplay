@@ -11,7 +11,6 @@ requests>=2.31
 PyYAML>=6.0
 blingfire>=0.1.8
 beautifulsoup4>=4.12
-keras_preprocessing>=1.1.2       # archived upstream, used by NNDatasetGenerator only
 fasttext==0.9.2                  # last release, see the installation notes for NumPy 2
 ninja>=1.11                      # just-in-time build of the SRU CUDA kernel
 tokenizers>=0.23.2,<1
@@ -21,6 +20,6 @@ huggingface_hub>=1.5             # Model2VecEncoder checkpoint download and DSMa
 pyarrow>=14                      # pandas read_parquet/to_parquet for the DSManager hf datasets
 safetensors>=0.8
 optuna>=4.0                      # nlplay.tuning
-hyperopt>=0.2.7                  # skl_nbsvm_train_script.py and skl_sgdlinear_train_script.py
+hyperopt>=0.2.7                  # training scripts only (skl_nbsvm_train_script.py, skl_sgdlinear_train_script.py), not part of the published package
 pytest>=8.0
 pytest-xdist>=3.5

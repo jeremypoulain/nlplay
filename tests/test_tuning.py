@@ -12,6 +12,7 @@ from torch import nn
 from torch.utils.data import TensorDataset
 
 from nlplay.experiments import tuning
+from nlplay.models.sklearn.utils import logreg_strength
 
 optuna = pytest.importorskip("optuna")
 
@@ -130,7 +131,7 @@ def test_unknown_sampler_or_pruner_is_rejected():
 
 def test_missing_optuna_has_an_actionable_error(monkeypatch):
     monkeypatch.setitem(sys.modules, "optuna", None)
-    with pytest.raises(ImportError, match="pip install optuna"):
+    with pytest.raises(ImportError, match=r'pip install "nlplay\[tuning\]"'):
         tuning.create_study()
 
 
@@ -142,11 +143,7 @@ def _texts():
 
 
 def _suggest(trial):
-    c = trial.suggest_float("C", 1e-3, 10.0, log=True)
-    # scikit-learn 1.10 deprecates C for alpha=1/C (same fit), older supported versions only expose C
-    if "alpha" in LogisticRegression().get_params():
-        return {"logisticregression__alpha": 1.0 / c}
-    return {"logisticregression__C": c}
+    return logreg_strength(trial.suggest_float("C", 1e-3, 10.0, log=True), "logisticregression__")
 
 
 def test_sklearn_objective_cross_validates_text_pipelines():

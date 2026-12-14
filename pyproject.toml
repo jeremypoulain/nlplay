@@ -1,0 +1,101 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "nlplay"
+# Keep in sync with _FALLBACK_VERSION in nlplay/__init__.py (guarded by tests/test_packaging.py).
+version = "0.1.0"
+description = "NLP toolbox: text classification, sentiment analysis, sentence embeddings and question answering with scikit-learn and PyTorch"
+readme = "readme.md"
+requires-python = ">=3.10"
+license = "MIT"
+authors = [{ name = "Jeremy Poulain" }]
+keywords = ["nlp", "text-classification", "pytorch", "scikit-learn", "sentence-embedding"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Developers",
+    "Intended Audience :: Science/Research",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+    "Topic :: Software Development :: Libraries :: Python Modules",
+]
+# Lower bounds are the oldest versions providing the APIs the code uses (see requirements.txt).
+dependencies = [
+    "numpy>=1.26",
+    "pandas>=2.1",
+    "scipy>=1.11",
+    "torch>=2.4",
+    "scikit-learn>=1.6",
+    "joblib>=1.3",
+    "tqdm>=4.66",
+    "matplotlib>=3.8",
+    "requests>=2.31",
+    "PyYAML>=6.0",
+    "blingfire>=0.1.8",
+    "beautifulsoup4>=4.12",
+]
+
+[project.optional-dependencies]
+# Hugging Face stack: transformers encoders (Ettin), sentence-transformers (LEAF-MT),
+# tokenizers (ByteBPEEncoder, Model2Vec), Hub downloads (DSManager datasets, Model2Vec).
+hf = [
+    "tokenizers>=0.23.2,<1",
+    "transformers>=5.16",
+    "sentence-transformers>=5.2",
+    "huggingface_hub>=1.5",
+    "pyarrow>=14",
+    "safetensors>=0.8",
+]
+tuning = ["optuna>=4.0"]
+# fastText is only published as a source distribution and its build often needs the
+# CXXFLAGS workaround from the readme; see its "fastText" section before installing this extra.
+fasttext = ["fasttext==0.9.2"]
+# Just-in-time build of the SRU / SRU++ C++ and CUDA kernels, ninja must also be on the PATH
+sru = ["ninja>=1.11"]
+dev = ["pytest>=8.0", "pytest-xdist>=3.5", "pytest-cov>=5.0", "ruff>=0.15"]
+all = ["nlplay[hf,tuning,fasttext,sru]"]
+
+[project.urls]
+Homepage = "https://github.com/jeremypoulain/nlplay"
+Repository = "https://github.com/jeremypoulain/nlplay"
+Issues = "https://github.com/jeremypoulain/nlplay/issues"
+
+[tool.setuptools.packages.find]
+include = ["nlplay*"]
+
+[tool.setuptools.package-data]
+"nlplay.config" = ["*.yml"]
+"nlplay.models.pytorch.classifiers.sru" = ["*.cpp", "*.cu", "README.md"]
+
+[tool.ruff]
+line-length = 120
+target-version = "py310"
+
+[tool.ruff.lint]
+select = ["E", "F", "W"]
+# E501: about 45 lines are still longer than 120 characters, to wrap before enforcing it.
+# E731: small named lambdas are used on purpose (callbacks, factories).
+ignore = ["E501", "E731"]
+
+[tool.ruff.lint.per-file-ignores]
+# The scripts and the cleaner use the regular expressions and cleaning functions through import *
+"scripts/*" = ["F403", "F405"]
+"nlplay/features/text_cleaner.py" = ["F403", "F405"]
+"nlplay/models/pytorch/utils.py" = ["F403", "F405"]
+
+[tool.coverage.run]
+source = ["nlplay"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "--strict-markers"
+markers = [
+    "gpu: needs a CUDA GPU (and, for SRU, the CUDA toolkit); skipped otherwise. Deselect with -m \"not gpu\".",
+    "native_build: compiles a C++ extension on first run (slow). Deselect with -m \"not native_build\".",
+]

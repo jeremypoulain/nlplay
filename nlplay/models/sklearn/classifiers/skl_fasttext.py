@@ -17,12 +17,25 @@ import shutil
 import tempfile
 from pathlib import Path
 
-import fasttext
 import numpy as np
 from joblib import cpu_count
 from sklearn.base import BaseEstimator, ClassifierMixin
 from sklearn.utils.multiclass import unique_labels
 from sklearn.utils.validation import check_consistent_length, check_is_fitted, column_or_1d
+
+
+def _fasttext():
+    # fastText is optional: it is only published as a source distribution on PyPI and often needs the
+    # build workaround documented in the readme, so it is the nlplay[fasttext] extra, imported lazily
+    # here like the other optional dependencies (see nlplay.experiments.tuning._optuna).
+    try:
+        import fasttext
+    except ImportError as error:
+        raise ImportError(
+            'FastTextClassifier requires fasttext: pip install "nlplay[fasttext]" '
+            "(its source build may need the CXXFLAGS workaround from the readme)"
+        ) from error
+    return fasttext
 
 
 class FastTextClassifier(ClassifierMixin, BaseEstimator):
@@ -71,6 +84,13 @@ class FastTextClassifier(ClassifierMixin, BaseEstimator):
 
         self._model = None
 
+    def __sklearn_tags__(self):
+        tags = super().__sklearn_tags__()
+        # Documents (strings or sequences of tokens), not numeric arrays
+        tags.input_tags.two_d_array = False
+        tags.input_tags.string = True
+        return tags
+
     @property
     def label_dict(self):
         check_is_fitted(self, "classes_")
@@ -100,7 +120,7 @@ class FastTextClassifier(ClassifierMixin, BaseEstimator):
         threads = max(1, cpu_count() - 1) if self.thread is None else self.thread
         if not isinstance(threads, (int, np.integer)) or threads < 1:
             raise ValueError("thread must be a positive integer or None")
-        return fasttext.train_supervised(
+        return _fasttext().train_supervised(
             os.fspath(path),
             lr=self.lr,
             dim=self.dim,
@@ -186,6 +206,11 @@ class FastTextClassifier(ClassifierMixin, BaseEstimator):
             proba[row, [self._class_index[label] for label in doc_labels]] = doc_probs
         return proba
 
+    def predict_log_proba(self, X):
+        """Log of predict_proba, -inf for the classes of zero probability."""
+        with np.errstate(divide="ignore"):
+            return np.log(self.predict_proba(X))
+
     def save_model(self, model_path: str, quantize: bool = False, compress: bool = True):
         """Save the native model and a JSON sidecar carrying the original label mapping."""
         check_is_fitted(self, "classes_")
@@ -203,7 +228,7 @@ class FastTextClassifier(ClassifierMixin, BaseEstimator):
             native = directory / "native.bin"
             self._model.save_model(str(native))
             if quantize:
-                model = fasttext.load_model(str(native))
+                model = _fasttext().load_model(str(native))
                 model.quantize()
                 model.save_model(str(native))
             artifact = native
@@ -216,6 +241,14 @@ class FastTextClassifier(ClassifierMixin, BaseEstimator):
             os.replace(artifact, destination)
             os.replace(sidecar, str(destination) + ".labels.json")
 
+    @classmethod
+    def load(cls, model_path: str, **params):
+        """
+        A FastTextClassifier(**params) holding a saved model, see load_model; label must be passed when the model
+        uses a custom prefix and has no labels.json sidecar.
+        """
+        return cls(**params).load_model(model_path)
+
     def load_model(self, model_path: str):
         """Load a native fastText model, restoring the original classes if a sidecar is available."""
         path = Path(model_path)
@@ -226,9 +259,9 @@ class FastTextClassifier(ClassifierMixin, BaseEstimator):
                 native = Path(directory) / "native.bin"
                 with gzip.open(path, "rb") as source, native.open("wb") as target:
                     shutil.copyfileobj(source, target)
-                model = fasttext.load_model(str(native))
+                model = _fasttext().load_model(str(native))
         else:
-            model = fasttext.load_model(str(path))
+            model = _fasttext().load_model(str(path))
         sidecar = Path(str(path) + ".labels.json")
         if sidecar.is_file():
             metadata = json.loads(sidecar.read_text(encoding="utf-8"))

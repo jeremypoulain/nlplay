@@ -1,11 +1,9 @@
 import os
-import sys
 import copy
 import warnings
 import math
 import torch
 import torch.nn as nn
-import torch.nn.functional as F
 
 SRU_CPU_kernel = None
 SRU_GPU_kernel = None
@@ -45,7 +43,7 @@ def _lazy_load_cuda_kernel():
             raise RuntimeError(
                 "Could not build the SRU CUDA kernel: it needs nvcc and the CUDA toolkit headers matching "
                 "torch.version.cuda (set CUDA_HOME if they are not in /usr/local/cuda) and ninja, see "
-                "nlplay/models/pytorch/classifiers/sru/README.md. "
+                "https://github.com/jeremypoulain/nlplay/blob/master/nlplay/models/pytorch/classifiers/sru/README.md. "
                 f"Move the model to the CPU to run without it. Cause: {type(error).__name__}: {error}"
             ) from error
         SRU_GPU_kernel = SRU_Compute_GPU
@@ -97,7 +95,7 @@ class SRU_Compute_CPU():
         is_custom = len(weight_c.size()) > 1
 
         sru_cpu_impl = _lazy_load_cpu_kernel()
-        if (sru_cpu_impl is not None) and (sru_cpu_impl != False):
+        if sru_cpu_impl is not None and sru_cpu_impl is not False:
             if u.dtype not in (torch.float32, torch.float64):
                 pass  # the C++ kernel only handles float and double
             elif not torch.is_grad_enabled():
@@ -378,7 +376,7 @@ class SRUCell(nn.Module):
             # the CPU kernel and the Python fallback also have ReLU / SELU: only the common values are accepted
             raise ValueError(f"activation_type must be 0 (identity) or 1 (tanh), got {self.activation_type}")
 
-        input_size, hidden_size = self.input_size, self.hidden_size
+        hidden_size = self.hidden_size
         batch_size = input.size(-2)
         if c0 is None:
             c0 = input.new_zeros(batch_size, self.output_size)
@@ -433,6 +431,15 @@ class SRUCell(nn.Module):
         else:
             mask_c = None
 
+        # Under autocast U comes out of the matrix products in float16 or bfloat16 while the recurrence weights stay
+        # in float32: the recurrence runs in the dtype of its weights, as upstream SRU does by default. The CUDA
+        # kernel reads such a U as is (and returns its gradient in that dtype), the CPU kernel needs one dtype, and
+        # both need the dtype of the weights for the other inputs.
+        if U.dtype != V.dtype:
+            if not (input.is_cuda and V.dtype == torch.float32 and U.dtype in (torch.float16, torch.bfloat16)):
+                U = U.to(V.dtype)
+            residual = residual.to(V.dtype) if torch.is_tensor(residual) else residual
+            c0 = c0.to(V.dtype) if torch.is_tensor(c0) else c0
         if input.is_cuda:
             SRU_Compute_GPU = _lazy_load_cuda_kernel()
             # without backward, the CUDA kernel can skip storing the cell state of every step
@@ -581,7 +588,7 @@ class SRU(nn.Module):
             if custom_m is not None:
                 custom_m_i = custom_m[i] if isinstance(custom_m, list) else copy.deepcopy(custom_m)
             # create the i-th SRU layer
-            l = SRUCell(
+            layer = SRUCell(
                 first_layer_input_size if i == 0 else self.output_size,
                 self.hidden_size,
                 dropout=dropout if i + 1 != num_layers else 0,
@@ -596,7 +603,7 @@ class SRU(nn.Module):
                 v1=v1,
                 custom_m=custom_m_i
             )
-            self.rnn_lst.append(l)
+            self.rnn_lst.append(layer)
 
     def forward(self, input, c0=None, mask_pad=None):
         """
@@ -624,7 +631,7 @@ class SRU(nn.Module):
         if input_packed:
             input, lengths = nn.utils.rnn.pad_packed_sequence(input)
             max_length = lengths.max().item()
-            mask_pad = torch.ByteTensor([[0] * l + [1] * (max_length - l) for l in lengths.tolist()])
+            mask_pad = torch.ByteTensor([[0] * n + [1] * (max_length - n) for n in lengths.tolist()])
             mask_pad = mask_pad.to(input.device).transpose(0, 1).contiguous()
 
         # The dimensions of `input` should be: `(sequence_length, batch_size, input_size)`.

@@ -12,12 +12,32 @@ HARRIER_270M = "microsoft/harrier-oss-v1-270m"
 IMDB_SENTIMENT_PROMPT = "Instruct: Classify the sentiment of the movie review as positive or negative\nQuery: "
 
 
+def instruct_prompt(task: str) -> str:
+    """Prompt of the instruction-tuned embedding models (E5-instruct, Harrier...): one line describing the task."""
+    if not task or not task.strip():
+        raise ValueError("task must describe the classification task, e.g. 'Classify the topic of the news article'")
+    return f"Instruct: {task.strip()}\nQuery: "
+
+
+# Sentence-Transformers checkpoints that load without remote code, with the prompt their authors recommend for
+# classification: "instruct" models take instruct_prompt(task), the others a fixed prefix or none.
+EMBEDDING_PRESETS = {
+    "leaf-mt": {"model_name": DEFAULT_MODEL, "instruct": True},
+    "harrier-270m": {"model_name": HARRIER_270M, "instruct": True},
+    "e5-base-v2": {"model_name": "intfloat/e5-base-v2", "prompt": "query: "},
+    "multilingual-e5-large-instruct": {"model_name": "intfloat/multilingual-e5-large-instruct", "instruct": True},
+    "bge-base-en-v1.5": {"model_name": "BAAI/bge-base-en-v1.5", "prompt": ""},
+    "bge-m3": {"model_name": "BAAI/bge-m3", "prompt": ""},
+    "gte-modernbert-base": {"model_name": "Alibaba-NLP/gte-modernbert-base", "prompt": ""},
+}
+
+
 def load_leaf_mt(model_name, *, device, revision, local_files_only, model_kwargs=None):
     # Sentence Transformers is optional for users of the other classifiers.
     try:
         from sentence_transformers import SentenceTransformer
     except ImportError as error:
-        raise ImportError("LeafMTEncoder requires sentence-transformers>=5.0") from error
+        raise ImportError('LeafMTEncoder requires sentence-transformers>=5.0: pip install "nlplay[hf]"') from error
 
     # Hub kernels are off: transformers >= 5.x enables them by default, which needs the kernels package and
     # fails on GPUs older than sm70 for its rotary variants. A caller's explicit use_kernels still wins.
@@ -61,6 +81,26 @@ class LeafMTEncoder(TransformerMixin, BaseEstimator):
         self.prompt = prompt
         self.max_seq_length = max_seq_length
         self.model_dtype = model_dtype
+
+    @classmethod
+    def from_preset(cls, name: str, task: str | None = None, **params):
+        """
+        Encoder of an EMBEDDING_PRESETS model with its recommended prompt, e.g.
+        LeafMTEncoder.from_preset("e5-base-v2") or LeafMTEncoder.from_preset("harrier-270m", task="Classify the
+        sentiment of the movie review as positive or negative"). Instruction models need task.
+        """
+        if name not in EMBEDDING_PRESETS:
+            raise ValueError(f"Unknown preset {name!r}, one of {sorted(EMBEDDING_PRESETS)}")
+        preset = EMBEDDING_PRESETS[name]
+        if preset.get("instruct"):
+            if task is None:
+                raise ValueError(f"{name} is an instruction model: pass task, the classification task in one line")
+            prompt = instruct_prompt(task)
+        elif task is not None:
+            raise ValueError(f"{name} takes no task instruction")
+        else:
+            prompt = preset["prompt"]
+        return cls(preset["model_name"], prompt=prompt, **params)
 
     def fit(self, X, y=None):
         if self.truncate_dim is not None and (
