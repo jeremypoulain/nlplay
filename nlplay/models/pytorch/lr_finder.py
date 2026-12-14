@@ -39,8 +39,17 @@ class LRFinderResult:
     diverged: bool = False
 
 
-def _linear_sgd_optimizers(optimizer):
-    return [opt for opt in getattr(optimizer, "optimizers", [optimizer]) if isinstance(opt, LinearSGD)]
+def linear_sgd_optimizers(optimizer) -> list:
+    """The LinearSGD optimizers inside optimizer, through CombinedOptimizer and wrappers such as Lookahead."""
+    if isinstance(optimizer, LinearSGD):
+        return [optimizer]
+    found = []
+    base = getattr(optimizer, "base_optimizer", None)
+    if base is not None:
+        found += linear_sgd_optimizers(base)
+    for inner in getattr(optimizer, "optimizers", None) or []:
+        found += linear_sgd_optimizers(inner)
+    return found
 
 
 def _call_model(model, inputs):
@@ -288,7 +297,7 @@ class LRFinder(object):
             raise ValueError("smooth_f is outside the range [0, 1[")
         # The "optimal" schedule computes its rate from alpha and the sample count, the tested rates would
         # be written to the param groups but never used, so any suggestion would be meaningless
-        if any(opt.learning_rate == "optimal" for opt in _linear_sgd_optimizers(self.optimizer)):
+        if any(opt.learning_rate == "optimal" for opt in linear_sgd_optimizers(self.optimizer)):
             raise ValueError(
                 "the LR finder needs a LinearSGD schedule driven by the param-group lr "
                 "('invscaling' or 'constant'), not 'optimal'"
@@ -430,7 +439,7 @@ class LRFinder(object):
             with self._autocast_context(use_amp, amp_dtype, device_type):
                 batch_loss = compute_training_loss(self.model, self.criterion, inputs, labels)
                 # LinearSGD steps on the summed loss of its samples, keep that contract when accumulating
-                loss = batch_loss if _linear_sgd_optimizers(self.optimizer) else batch_loss / accumulation_steps
+                loss = batch_loss if linear_sgd_optimizers(self.optimizer) else batch_loss / accumulation_steps
             self._scaler.scale(loss).backward()
             total_loss += loss.item()
         # A CombinedOptimizer is stepped optimizer by optimizer, the scaler only knows torch optimizers
