@@ -5,7 +5,8 @@
 `dataset_report` is a focused EDA check for text classification: class balance and length statistics per partition,
 train vocabulary and out-of-vocabulary rates, texts shared between train and the other partitions (leakage),
 labels absent from train, common data problems as warnings, and a suggested `max_len` from the train lengths.
-Partitions are DataFrames or csv paths, and a `Partitions` unpacks into it:
+Partitions are DataFrames or csv paths, and a `Partitions` unpacks into it. Downloading IMDB from the
+Hugging Face Hub needs `pip install "nlplay[hf]"`:
 
 ```python
 from nlplay.data import DSManager, dataset_report
@@ -33,10 +34,11 @@ print((result.oof_pred == labels).mean())  # out-of-fold accuracy
 
 ## Error analysis
 
-With `pip install "nlplay[explore]"`, the out-of-fold predictions become a per-example table (add one embedding
-per text first — the model's pooled representation, or `LeafMTEncoder` embeddings — for the interactive step).
-An encoder passed to `prediction_table_from_cv` fills the token lengths and unknown counts that expose
-truncation and unseen-token effects:
+With `pip install "nlplay[explore]"` (the interactive Embedding Atlas step needs Python 3.11 or later), the
+out-of-fold predictions become a per-example table (add one embedding per text first — the model's pooled
+representation, or `LeafMTEncoder` embeddings — for the interactive step). An encoder passed to
+`prediction_table_from_cv` fills the token lengths and unknown counts that expose truncation and unseen-token
+effects:
 
 ```python
 from nlplay.experiments import accuracy_by_length, confused_pairs, explore, label_issues, prediction_table_from_cv

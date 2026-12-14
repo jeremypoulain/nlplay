@@ -94,6 +94,8 @@ it):
   revision, for example) rebuilds the dataset instead of reusing a stale copy.
 - A refresh builds the partitions in a temporary folder, moves them into a new generation, then switches the
   pointer. A reader therefore holds paths into one complete generation, even while another process refreshes.
+  Those paths are not kept for the reader's lifetime: a generation replaced more than an hour ago can be removed
+  by a later refresh, so a long-running reader should open its files soon after getting the paths.
 - After a refresh, generations that no pointer names are removed, except the one just replaced and any modified
   within the last hour, which may belong to a refresh still in progress.
 - `CacheManager` reports the size of the cache, per entry, and clears it.
@@ -115,8 +117,10 @@ extension `native_build`; the CI runs neither, so run them on a GPU when you cha
 
 ## Adding a model
 
-1. Add its module under `nlplay/models/pytorch/classifiers/` (or `nlplay/models/sklearn/classifiers/`),
-   returning raw logits, and register its name in the package's `lazy_exports` map.
+1. Add its module under `nlplay/models/pytorch/classifiers/` or `nlplay/models/sklearn/classifiers/`, and
+   register its name in the package's `lazy_exports` map. A PyTorch model is an `nn.Module` whose forward
+   returns raw logits (no softmax); a scikit-learn model is an estimator with `fit` and `predict` (and
+   `predict_proba` or `decision_function` when it has scores), usable in a `Pipeline`.
 2. Add tests: output shapes, gradients, padding ignored where it applies.
 3. Add `scripts/<model>_train_script.py`, ending with a comment that gives its reference result and the hardware it
    was measured on.

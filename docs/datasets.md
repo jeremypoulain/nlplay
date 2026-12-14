@@ -15,6 +15,7 @@ Downloaded from the [Hugging Face Hub](https://huggingface.co/datasets) by `DSMa
 - Each Hub dataset is pinned to a commit (`revision` in `nlplay/config/cache_config.yml`), so an update of the
   dataset on the Hub never silently changes a benchmark.
 - Word-vector downloads are checked against the sha256 recorded in the same file; a file changed upstream is
-  refused instead of cached.
+  refused instead of cached. The exception is the per-language fastText Wikipedia vectors (`FASTTEXT_XXWIKI_300`),
+  which have no recorded hash and are not verified.
 - A refresh (`force_dl=True`) builds the new files aside and publishes all partitions together, so a reader never
   sees a mix of old and new partitions. See [architecture](architecture.md#data-cache) for the details.

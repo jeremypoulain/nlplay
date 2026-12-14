@@ -66,12 +66,13 @@
 - Losses: focal loss, label smoothing, multiclass hinge, modified Huber, one-vs-rest, supervised contrastive loss
 - Activations: Mish, Swish / SiLU, HardSwish, Squared ReLU, FTSwishPlus, LiSHT, TRelu
 
-**Datasets and word vectors**, downloaded from pinned Hugging Face revisions and cached
+**Datasets and word vectors**, downloaded and cached, datasets from pinned Hugging Face revisions
 - Sentiment analysis: IMDB, SST-2, MR (movie reviews), Yelp Review Polarity and Full, Amazon Review Polarity and Full
 - Topic and question classification: AG News, DBpedia, Yahoo Answers, Sogou News, 20 Newsgroups, TREC-6, TREC-50
 - Sentence pairs: SNLI, Quora Question Pairs, SciTail, WikiQA
 - Pretrained word vectors: GloVe (6B 50d to 300d, 840B 300d), fastText (English wiki-news and Common Crawl, with
-  and without subwords, and the Wikipedia vectors of any language), checked against pinned sha256 hashes
+  and without subwords, and the Wikipedia vectors of any language), checked against pinned sha256 hashes except
+  the per-language Wikipedia vectors
 
 **Experiment tools**
 - Dataset report (EDA for text classification): class balance, token lengths, out-of-vocabulary rate, train/test
