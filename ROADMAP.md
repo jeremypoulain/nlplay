@@ -10,7 +10,5 @@
 ## Others
 
 - Support for [Google TPU](https://cloud.google.com/tpu/docs/tpus) training & inference via [PyTorch/XLA](https://github.com/pytorch/xla)
-- Cross-validation for the PyTorch models (scikit-learn models already support it through `nlplay.experiments.tuning`)
-- Automatic [EDA](https://towardsdatascience.com/exploratory-data-analysis-8fc1cb20fd15) reporting
-- A [streamlit](https://towardsdatascience.com/coding-ml-tools-like-you-code-ml-models-ddba3357eace) app to explore & debug model prediction errors and identify potential root causes (tokenization, unseen tokens, sentence length, class confusion...)
+- Token attributions with Captum (integrated gradients on the embedding layer) for the error analysis
 - [MLflow](https://www.mlflow.org/docs/latest/index.html) for experiment tracking

@@ -16,6 +16,12 @@ First public release on PyPI.
   (source-only fastText), `nlplay[dev]` (pytest), `nlplay[all]`.
 - GitHub Actions: CPU test suite on pull requests, trusted-publishing release on `v*` tags
   (tests and a tag/version check first), manual TestPyPI rehearsal workflow.
+- Cross-validation for the PyTorch models: `nlplay.experiments.cross_validate_torch` trains one model per
+  stratified fold, selects the best epoch on an inner validation split, and returns out-of-fold probabilities.
+- Dataset report: `nlplay.data.dataset_report` summarises a text classification dataset per partition and across
+  partitions (class balance, lengths, vocabulary and OOV rate, leakage, warnings, optional length histogram).
+- Error analysis: `nlplay.experiments` prediction tables from cross-validation with confusion, length and
+  truncation diagnostics, cleanlab label-quality scoring, and Embedding Atlas exploration (optional `nlplay[explore]`).
 
 ### Conventions
 
