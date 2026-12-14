@@ -2,7 +2,7 @@
 SRU on IMDB with the best settings of a 40-trial Optuna search (optuna_search_script.py --model SRU --tokenizer
 word-20k-glove100): word tokens starting from GloVe 100d, 3 layers of 192, AdamW with warmup and cosine decay over
 5 epochs. The best epoch is selected on 10% of the train partition, the scores are reported on the test partition.
-Needs the SRU extension, compiled on first use (pip install "nlplay[sru]", see docs/installation.md).
+Needs the SRU extension, compiled on first use (pip install "nlplay-ml[sru]", see docs/installation.md).
 """
 import logging
 import math

@@ -6,7 +6,7 @@ encode again. The trials rank a logistic regression (C, optional standardization
 on the train part, the test partition is only scored at the end with the best values.
 
 On Ampere and newer GPUs --dtype bfloat16 encodes about twice as fast; float32 (the default) runs everywhere,
-Pascal GPUs and CPUs included. Requires optuna and the [hf] extra (pip install "nlplay[hf,tuning]").
+Pascal GPUs and CPUs included. Requires optuna and the [hf] extra (pip install "nlplay-ml[hf,tuning]").
 """
 import argparse
 import hashlib

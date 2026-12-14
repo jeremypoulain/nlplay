@@ -6,7 +6,7 @@
 </div>
 
 <p align="center">
-  <a href="https://pypi.org/project/nlplay/"><img src="https://img.shields.io/pypi/v/nlplay?logo=pypi&amp;logoColor=white" alt="PyPI version"/></a>
+  <a href="https://pypi.org/project/nlplay-ml/"><img src="https://img.shields.io/pypi/v/nlplay-ml?logo=pypi&amp;logoColor=white" alt="PyPI version"/></a>
   <a href="https://github.com/jeremypoulain/nlplay/actions/workflows/tests.yml"><img src="https://github.com/jeremypoulain/nlplay/actions/workflows/tests.yml/badge.svg?branch=master" alt="Tests"/></a>
   <a href="https://github.com/jeremypoulain/nlplay/actions/workflows/audit.yml"><img src="https://github.com/jeremypoulain/nlplay/actions/workflows/audit.yml/badge.svg?branch=master" alt="Dependency audit"/></a>
   <a href="https://github.com/jeremypoulain/nlplay/blob/master/LICENSE"><img src="https://img.shields.io/badge/License-MIT-green" alt="License: MIT"/></a>
@@ -85,12 +85,14 @@ The full list, with the paper and source of every model, is in [docs/models.md](
 
 ## Installation
 
+The package is published on PyPI as `nlplay-ml` and imported as `nlplay`:
+
 ```bash
-pip install nlplay             # core: sklearn + PyTorch classifiers, datasets, features
-pip install "nlplay[hf]"       # transformers / sentence-transformers / tokenizers / Hugging Face Hub downloads
-pip install "nlplay[tuning]"   # Optuna hyperparameter search
-pip install "nlplay[explore]"  # cleanlab label-quality scoring and Embedding Atlas error exploration
-pip install "nlplay[sru]"      # ninja, for the SRU / SRU++ kernels compiled on first use
+pip install nlplay-ml              # core: sklearn + PyTorch classifiers, datasets, features
+pip install "nlplay-ml[hf]"        # transformers / sentence-transformers / tokenizers / Hugging Face Hub downloads
+pip install "nlplay-ml[tuning]"    # Optuna hyperparameter search
+pip install "nlplay-ml[explore]"   # cleanlab label-quality scoring and Embedding Atlas error exploration
+pip install "nlplay-ml[sru]"       # ninja, for the SRU / SRU++ kernels compiled on first use
 ```
 
 Requires Python >= 3.10, PyTorch >= 2.4 and scikit-learn >= 1.6. Install the PyTorch build that matches your GPU

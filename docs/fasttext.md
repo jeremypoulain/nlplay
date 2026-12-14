@@ -11,7 +11,7 @@ Python); build it first, then install the extra or the other requirements:
 ```bash
 pip install pybind11 setuptools wheel numpy
 CXXFLAGS="-include cstdint" pip install --no-build-isolation fasttext==0.9.2
-pip install "nlplay[fasttext]"   # or: pip install -r requirements.txt from a clone
+pip install "nlplay-ml[fasttext]"# or: pip install -r requirements.txt from a clone
 ```
 
 With [uv](https://docs.astral.sh/uv/), a uv managed Python ships the headers:

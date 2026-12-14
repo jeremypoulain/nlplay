@@ -29,24 +29,24 @@ _PROBA_ATOL = 1e-6
 
 
 def _cleanlab():
-    # cleanlab is optional (the nlplay[explore] extra): importing this module must not require it, only the
+    # cleanlab is optional (the nlplay-ml[explore] extra): importing this module must not require it, only the
     # cleanlab diagnostics do (see nlplay.experiments.tuning._optuna, same pattern).
     try:
         import cleanlab
     except ImportError as error:
         raise ImportError(
-            'nlplay.experiments.error_analysis requires cleanlab: pip install "nlplay[explore]"'
+            'nlplay.experiments.error_analysis requires cleanlab: pip install "nlplay-ml[explore]"'
         ) from error
     return cleanlab
 
 
 def _embedding_atlas():
-    # embedding-atlas is optional (the nlplay[explore] extra, Python >= 3.11): same lazy pattern as _cleanlab.
+    # embedding-atlas is optional (the nlplay-ml[explore] extra, Python >= 3.11): same lazy pattern as _cleanlab.
     try:
         import embedding_atlas
     except ImportError as error:
         raise ImportError(
-            'nlplay.experiments.error_analysis requires embedding-atlas: pip install "nlplay[explore]"'
+            'nlplay.experiments.error_analysis requires embedding-atlas: pip install "nlplay-ml[explore]"'
         ) from error
     return embedding_atlas
 
@@ -56,7 +56,7 @@ def _embedding_atlas_cli():
         import embedding_atlas.cli as cli
     except ImportError as error:
         raise ImportError(
-            'nlplay.experiments.error_analysis requires embedding-atlas: pip install "nlplay[explore]"'
+            'nlplay.experiments.error_analysis requires embedding-atlas: pip install "nlplay-ml[explore]"'
         ) from error
     return cli
 
@@ -66,7 +66,7 @@ def _embedding_atlas_widget():
         import embedding_atlas.widget as widget
     except ImportError as error:
         raise ImportError(
-            'The Embedding Atlas notebook widget requires anywidget and embedding-atlas: pip install "nlplay[explore]"'
+            'The Embedding Atlas notebook widget requires anywidget and embedding-atlas: pip install "nlplay-ml[explore]"'
         ) from error
     return widget
 
@@ -76,7 +76,7 @@ def _embedding_atlas_projection():
         import embedding_atlas.projection as projection
     except ImportError as error:
         raise ImportError(
-            'nlplay.experiments.error_analysis requires embedding-atlas: pip install "nlplay[explore]"'
+            'nlplay.experiments.error_analysis requires embedding-atlas: pip install "nlplay-ml[explore]"'
         ) from error
     return projection
 
@@ -738,7 +738,7 @@ def _make_widget(frame: pd.DataFrame, *, text: str, vector: str, options: dict):
 
 def explore(table: pd.DataFrame, *, path=None, text: str = "text", vector: str = "embedding", widget: bool = False, **options):
     """
-    Explore a prediction table interactively with Embedding Atlas (optional dependency, ``nlplay[explore]``).
+    Explore a prediction table interactively with Embedding Atlas (optional dependency, ``nlplay-ml[explore]``).
 
     Every column stays available for coloring and filtering. The server viewer reads the table from
     Parquet, and the notebook widget reads it from memory.
