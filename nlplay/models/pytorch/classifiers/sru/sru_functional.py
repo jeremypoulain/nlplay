@@ -7,8 +7,6 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
-from nlplay.models.pytorch.classifiers.sru.cuda_functional import SRU_Compute_GPU
-
 SRU_CPU_kernel = None
 SRU_GPU_kernel = None
 
@@ -17,28 +15,41 @@ def _lazy_load_cpu_kernel():
     global SRU_CPU_kernel
     if SRU_CPU_kernel is not None:
         return SRU_CPU_kernel
+    # NLPLAY_SRU_NATIVE=1 compiles for the host CPU (-march=native), about 2x faster, but the cached binary then only
+    # runs on CPUs supporting the same instructions, so it gets its own extension name.
+    native = os.environ.get("NLPLAY_SRU_NATIVE", "").lower() in ("1", "true", "yes")
     try:
         from torch.utils.cpp_extension import load
         cpu_source = os.path.join(os.path.dirname(__file__), "sru_cpu_impl.cpp")
         SRU_CPU_kernel = load(
-            name="sru_cpu_impl",
+            name="sru_cpu_impl_native" if native else "sru_cpu_impl",
             sources=[cpu_source],
-            extra_cflags=['-O3'],
+            extra_cflags=['-O3', '-fopenmp'] + (['-march=native'] if native else []),
+            extra_ldflags=['-fopenmp'],
             verbose=False
         )
-    except:
+    except Exception:
         # use Python version instead
         SRU_CPU_kernel = False
     return SRU_CPU_kernel
 
 
-# load C++ implementation for GPU computation
+# load C++ implementation for GPU computation, compiled on first use so CPU only setups can import SRU
 def _lazy_load_cuda_kernel():
-    try:
-        from .cuda_functional import SRU_Compute_GPU
-    except:
-        pass
-    return SRU_Compute_GPU
+    global SRU_GPU_kernel
+    if SRU_GPU_kernel is None:
+        try:
+            from .cuda_functional import SRU_Compute_GPU
+        except Exception as error:
+            # The kernel is compiled by the first import, there is no pure-Python fallback on CUDA
+            raise RuntimeError(
+                "Could not build the SRU CUDA kernel: it needs nvcc and the CUDA toolkit headers matching "
+                "torch.version.cuda (set CUDA_HOME if they are not in /usr/local/cuda) and ninja, see "
+                "nlplay/models/pytorch/classifiers/sru/README.md. "
+                f"Move the model to the CPU to run without it. Cause: {type(error).__name__}: {error}"
+            ) from error
+        SRU_GPU_kernel = SRU_Compute_GPU
+    return SRU_GPU_kernel
 
 
 class SRU_Compute_CPU():
@@ -87,17 +98,19 @@ class SRU_Compute_CPU():
 
         sru_cpu_impl = _lazy_load_cpu_kernel()
         if (sru_cpu_impl is not None) and (sru_cpu_impl != False):
-            if not torch.is_grad_enabled():
+            if u.dtype not in (torch.float32, torch.float64):
+                pass  # the C++ kernel only handles float and double
+            elif not torch.is_grad_enabled():
                 assert mask_c is None
                 cpu_forward = sru_cpu_impl.cpu_bi_forward if bidirectional else \
                               sru_cpu_impl.cpu_forward
-                mask_pad_ = torch.FloatTensor() if mask_pad is None else mask_pad.float()
+                mask_pad_ = torch.BoolTensor() if mask_pad is None else mask_pad.to(torch.bool).contiguous()
                 return cpu_forward(
                     u.contiguous(),
                     x.contiguous(),
                     weight_c.contiguous(),
-                    bias,
-                    init,
+                    bias.contiguous(),
+                    init.contiguous(),
                     mask_pad_,
                     length,
                     batch,
@@ -184,15 +197,16 @@ class SRU_Compute_CPU():
                 else:
                     raise ValueError('Activation type must be 0, 1, or 2, not {}'.format(activation_type))
 
+                # Same dropout placement as the CUDA kernel: h = x + dropout(r * (g(c) - x))
                 if x_prime is not None:
-                    h_t = xp[t] + (g_c_t * mask_c_ - xp[t]) * reset_t
+                    h_t = xp[t] + (g_c_t - xp[t]) * mask_c_ * reset_t
                 else:
                     h_t = g_c_t * mask_c_ * reset_t
                 if mask_pad_ is not None:
                     h_t = h_t * (1-mask_pad_[t])
                 h[t, :, di, :] = h_t
 
-            c_final.append(c_t)
+            c_final.append(c_t.view(batch, d))
         return h.view(length, batch, -1), torch.stack(c_final, dim=1).view(batch, -1)
 
 
@@ -215,6 +229,7 @@ class SRUCell(nn.Module):
         use_tanh (bool) : use tanh activation
         is_input_normalized (bool) : whether the input is normalized (e.g. batch norm / layer norm)
         bidirectional (bool) : whether or not to employ a bidirectional cell.
+        weight_c_init (float) : if set, weight_c is drawn uniformly in [-weight_c_init, weight_c_init] as in SRU++
     """
 
     def __init__(self,
@@ -230,7 +245,8 @@ class SRUCell(nn.Module):
                  layer_norm=False,
                  rescale=True,
                  v1=False,
-                 custom_m=None):
+                 custom_m=None,
+                 weight_c_init=None):
 
         super(SRUCell, self).__init__()
         self.input_size = input_size
@@ -246,6 +262,7 @@ class SRUCell(nn.Module):
         self.activation_type = 0
         self.activation = 'none'
         self.custom_m = custom_m
+        self.weight_c_init = weight_c_init
         if use_tanh:
             self.activation_type = 1
             self.activation = 'tanh'
@@ -342,6 +359,8 @@ class SRUCell(nn.Module):
                 w[:, :, :, 1].mul_(0.5**0.5)
                 w[:, :, :, 2].mul_(0.5**0.5)
             self.weight_c.data.mul_(0.5**0.5)
+            if self.weight_c_init is not None:
+                self.weight_c.data.uniform_(-self.weight_c_init, self.weight_c_init)
         else:
             self.weight_c.data.zero_()
             self.weight_c.requires_grad = False
@@ -354,11 +373,18 @@ class SRUCell(nn.Module):
 
         if input.dim() != 2 and input.dim() != 3:
             raise ValueError("Input must be 2 or 3 dimensional")
+        if self.activation_type not in (0, 1):
+            # The CUDA kernel only implements identity and tanh (any other value would silently run tanh there),
+            # the CPU kernel and the Python fallback also have ReLU / SELU: only the common values are accepted
+            raise ValueError(f"activation_type must be 0 (identity) or 1 (tanh), got {self.activation_type}")
 
         input_size, hidden_size = self.input_size, self.hidden_size
         batch_size = input.size(-2)
         if c0 is None:
             c0 = input.new_zeros(batch_size, self.output_size)
+        if input.dim() == 3 and input.size(0) == 0:
+            # Empty sequence: no state update, as in an RNN, and the kernels cannot split 0 steps
+            return input.new_zeros(0, batch_size, self.output_size), c0
 
         # apply layer norm before activation (i.e. before SRU computation)
         residual = input
@@ -407,9 +433,16 @@ class SRUCell(nn.Module):
         else:
             mask_c = None
 
-        #SRU_Compute = _lazy_load_cuda_kernel() if input.is_cuda else SRU_Compute_CPU
-        SRU_Compute = SRU_Compute_GPU
-        h, c = SRU_Compute.apply(U, residual, V, self.bias, c0,
+        if input.is_cuda:
+            SRU_Compute_GPU = _lazy_load_cuda_kernel()
+            # without backward, the CUDA kernel can skip storing the cell state of every step
+            needs_grad = torch.is_grad_enabled() and any(
+                t.requires_grad for t in (U, residual, V, self.bias, c0)
+            )
+            sru_compute = SRU_Compute_GPU.apply if needs_grad else SRU_Compute_GPU.inference
+        else:
+            sru_compute = SRU_Compute_CPU.apply
+        h, c = sru_compute(U, residual, V, self.bias, c0,
                                  self.activation_type,
                                  hidden_size,
                                  self.bidirectional,
