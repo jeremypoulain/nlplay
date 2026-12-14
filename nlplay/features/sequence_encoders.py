@@ -28,6 +28,20 @@ def _tokenizers():
     return tokenizers
 
 
+def _without_pad_added_token(tokenizer):
+    # The BPE vocabulary holds <pad> at id 0, but registering it as an added (special) token makes
+    # encode produce id 0 for the literal text "<pad>", although padding must never come from content.
+    # Drop only that added-token entry (the vocabulary id stays), so the literal string is encoded
+    # as ordinary byte-level text by both the trained and a loaded tokenizer.
+    serialized = json.loads(tokenizer.to_str())
+    added = serialized.get("added_tokens") or []
+    kept = [token for token in added if token.get("content") != PAD_TOKEN]
+    if len(kept) == len(added):
+        return tokenizer
+    serialized["added_tokens"] = kept
+    return _tokenizers().Tokenizer.from_str(json.dumps(serialized))
+
+
 class SequenceEncoder:
     """
     Base interface: fit on the train texts only, then encode any text into unpadded int32 id arrays.
@@ -82,8 +96,13 @@ class WordEncoder(SequenceEncoder):
 
     def fit(self, texts: Iterable[str]) -> "WordEncoder":
         counts = Counter(word for text in texts for word in text.split())
-        # Ties are broken alphabetically so that the ids do not depend on the text order
-        words = sorted((w for w, c in counts.items() if c >= self.min_freq), key=lambda w: (-counts[w], w))
+        # Ties are broken alphabetically so that the ids do not depend on the text order.
+        # The reserved tokens keep ids 0 and 1 even when they occur in the texts, so they are
+        # excluded here and literal occurrences encode as <unk> rather than padding.
+        words = sorted(
+            (w for w, c in counts.items() if c >= self.min_freq and w not in (PAD_TOKEN, UNK_TOKEN)),
+            key=lambda w: (-counts[w], w),
+        )
         if self.max_vocab is not None:
             words = words[: self.max_vocab - 2]
         self._vocab = {PAD_TOKEN: 0, UNK_TOKEN: 1, **{w: i for i, w in enumerate(words, start=2)}}
@@ -91,8 +110,13 @@ class WordEncoder(SequenceEncoder):
 
     def encode(self, texts: Sequence[str]) -> list[np.ndarray]:
         vocab = self._fitted_vocab()
+        # Literal reserved tokens are content like any unknown word: ids 0 and 1 are never emitted
+        # for <pad> (only <unk> text itself maps to 1, through the unknown-word path).
         return [
-            np.fromiter((vocab.get(w, self.unk_idx) for w in text.split()), dtype=np.int32)
+            np.fromiter(
+                (self.unk_idx if w in (PAD_TOKEN, UNK_TOKEN) else vocab.get(w, self.unk_idx) for w in text.split()),
+                dtype=np.int32,
+            )
             for text in texts
         ]
 
@@ -154,7 +178,7 @@ class ByteBPEEncoder(SequenceEncoder):
             show_progress=False,
         )
         tokenizer.train_from_iterator(texts, trainer)
-        self.tokenizer = tokenizer
+        self.tokenizer = _without_pad_added_token(tokenizer)
         return self
 
     def encode(self, texts: Sequence[str]) -> list[np.ndarray]:
@@ -185,7 +209,7 @@ class ByteBPEEncoder(SequenceEncoder):
         if tokenizer.token_to_id(PAD_TOKEN) != cls.padding_idx:
             raise ValueError(f"{path} must map {PAD_TOKEN} to id {cls.padding_idx}")
         encoder = cls(tokenizer.get_vocab_size())
-        encoder.tokenizer = tokenizer
+        encoder.tokenizer = _without_pad_added_token(tokenizer)
         return encoder
 
     def _fitted_tokenizer(self) -> "Tokenizer":

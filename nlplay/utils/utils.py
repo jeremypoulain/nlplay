@@ -89,6 +89,19 @@ def download_file_from_google_drive(file_id: str, destination: str, file_size: i
         _write_stream(response, destination, "wb", file_size, desc="Downloading Dataset...")
 
 
+def _parse_content_range(value: str):
+    """Parse a Content-Range header "bytes start-end/total" ("*" for an unknown total) into ints or Nones."""
+    start = end = total = None
+    if value and value[:6].lower() == "bytes ":
+        range_part, _, total_part = value[6:].partition("/")
+        start_part, _, end_part = range_part.partition("-")
+        if start_part.isdigit() and end_part.isdigit():
+            start, end = int(start_part), int(end_part)
+        if total_part.isdigit():
+            total = int(total_part)
+    return start, end, total
+
+
 def download_from_url(url: str, dst: Path, timeout: float = 60) -> int:
     """
     Download a file, resuming a partial download when the server supports range requests.
@@ -98,30 +111,61 @@ def download_from_url(url: str, dst: Path, timeout: float = 60) -> int:
     :returns: the size of the downloaded file in bytes.
     """
     dst = Path(dst)
-    first_byte = dst.stat().st_size if dst.exists() else 0
-    headers = {"Range": f"bytes={first_byte}-"} if first_byte > 0 else {}
+    # A server that answers a resume request with an unusable range gets one fresh retry without a
+    # Range header; a short partial response instead loops to request the remainder from the new size.
+    retried_without_range = False
+    while True:
+        first_byte = dst.stat().st_size if dst.exists() else 0
+        headers = {"Range": f"bytes={first_byte}-"} if first_byte > 0 else {}
+        with requests.get(url, headers=headers, stream=True, timeout=timeout) as response:
+            if response.status_code == 416:
+                # Complete only when the response confirms the total matches an existing destination.
+                _, _, total = _parse_content_range(response.headers.get("Content-Range", ""))
+                if total is not None and total == first_byte and dst.exists():
+                    return first_byte
+                if first_byte > 0 and not retried_without_range:
+                    dst.unlink()
+                    retried_without_range = True
+                    continue
+                response.raise_for_status()
+                raise RuntimeError(
+                    f"Server returned 416 for {url} without confirming the total size of {dst}"
+                )
+            response.raise_for_status()
 
-    with requests.get(url, headers=headers, stream=True, timeout=timeout) as response:
-        if response.status_code == 416:
-            # Nothing left to download, unless the local file does not match the remote size
-            total = response.headers.get("Content-Range", "").rpartition("/")[2]
-            if not total.isdigit() or int(total) == first_byte:
-                return first_byte
-            dst.unlink()
-            return download_from_url(url, dst, timeout)
-        response.raise_for_status()
-
-        if response.status_code == 206:
-            # Partial content → append the missing bytes, Content-Range is "bytes start-end/total"
-            total = response.headers.get("Content-Range", "").rpartition("/")[2]
-            _write_stream(response, dst, "ab", int(total) if total.isdigit() else None, first_byte,
-                          desc="Downloading Dataset...")
-        else:
+            if response.status_code == 206:
+                # Partial content → append the missing bytes, after checking that the response
+                # really starts where the destination ends. Content-Range is "bytes start-end/total".
+                start, _, total = _parse_content_range(response.headers.get("Content-Range", ""))
+                if start is not None and start != first_byte:
+                    if first_byte > 0 and not retried_without_range:
+                        dst.unlink()
+                        retried_without_range = True
+                        continue
+                    raise RuntimeError(
+                        f"Range response for {url} starts at byte {start}, expected {first_byte}"
+                    )
+                _write_stream(response, dst, "ab", total, first_byte, desc="Downloading Dataset...")
+                size = dst.stat().st_size if dst.exists() else 0
+                if total is None or size == total:
+                    return size
+                if size > total:
+                    if not retried_without_range:
+                        dst.unlink()
+                        retried_without_range = True
+                        continue
+                    raise RuntimeError(
+                        f"Range response for {url} wrote {size} bytes, past the declared total {total}"
+                    )
+                if size <= first_byte:
+                    raise RuntimeError(
+                        f"Incomplete download of {url}: got {size} of {total} bytes and no progress"
+                    )
+                continue  # short partial response: request the remainder from the new size
             # The server ignored the Range header and sends the whole file → restart from scratch
             length = response.headers.get("Content-Length")
             _write_stream(response, dst, "wb", int(length) if length else None, desc="Downloading Dataset...")
-
-    return dst.stat().st_size
+            return dst.stat().st_size
 
 
 def read_config(config_file_path: str):
@@ -171,7 +215,11 @@ def df_optimize(df: pd.DataFrame, catg_conv_threshold: float = 0.4, downcast_flo
         if pd.api.types.is_bool_dtype(col_type):
             continue
         if pd.api.types.is_integer_dtype(col_type):
-            df[col] = pd.to_numeric(df[col], downcast="integer" if df[col].min() < 0 else "unsigned")
+            minimum = df[col].min()
+            # A column without any value (all missing, e.g. Int64 [NA]) has no numeric minimum:
+            # comparing it would raise, so leave such a column unchanged.
+            if not pd.isna(minimum):
+                df[col] = pd.to_numeric(df[col], downcast="integer" if minimum < 0 else "unsigned")
         elif pd.api.types.is_float_dtype(col_type):
             if downcast_float:
                 df[col] = pd.to_numeric(df[col], downcast="float")
@@ -209,9 +257,11 @@ def postprocess_pretrained_vecs(
             parts = line.rstrip().split(" ")
             if not parts[0]:
                 continue
-            # word2vec header "count dim"
+            # word2vec header "count dim": its declared dimension governs every following row,
+            # whose words may themselves contain spaces.
             if line_no == 0 and len(parts) == 2 and all(p.isdigit() for p in parts):
                 header = True
+                dim = int(parts[1])
                 continue
             if dim is None:
                 dim = len(parts) - 1

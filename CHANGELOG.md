@@ -156,6 +156,33 @@ First public release on PyPI.
   `MLP` generates activation/dropout defaults for a lone `fc_hidden_sizes` override, minGRU promotes
   half-precision coefficients before multiplying its gates, the log scan keeps a signed initial state,
   and object training labels are only converted to a portable dtype when every class value is preserved.
+- scikit-learn, features and utilities review fixes: `WordEncoder` keeps `<pad>` at id 0 and `<unk>` at id 1
+  (literal reserved text encodes as unknown, ordinary ids stay contiguous) and `ByteBPEEncoder` encodes a
+  literal `<pad>` as ordinary text instead of the padding id; a failed `NBSVM.fit` leaves a previously
+  fitted model untouched (and an unfitted one unfitted), the dense Naive Bayes counts no longer allocate a
+  class identity matrix, and smoothing is added after the other-class counts are computed so a tiny
+  `alpha` stays finite; `logreg_strength` treats NumPy scalars and zero-dimensional arrays as scalars.
+- `FastTextFeaturizer.tokenize` stops at the first `</s>` or newline with exactly one `</s>` as native
+  fastText does, and a fit whose vocabulary is empty (every word below `min_count`) still transforms
+  through hashed features; `SIFVectorizer`/`USIFVectorizer` accept gensim `KeyedVectors` (via
+  `vector_size`), and a uSIF fit on an all-unknown corpus stores zero (never NaN) `lambdas_`.
+- `parallelApply` sets `group.name` to the group key before calling the function (without touching a
+  `name` column), concatenates Series group results whose indexes differ (and SeriesGroupBy Series
+  results) into a Series like pandas, and restores transform row order with one sort instead of a scan
+  per group; `df_optimize` leaves an integer column with no numeric minimum (all missing) unchanged,
+  `download_from_url` accepts a 416 only when the declared total matches the file on disk, validates
+  partial-content ranges and requests the remainder of a short response instead of reporting success,
+  and `postprocess_pretrained_vecs` uses the dimension declared in a vector-file header.
+- `FastTextClassifier.save_model` writes exactly the requested path (gzipped when `compress=True`,
+  recognized by contents on load) and returns it, validates the staged native file size so a truncated
+  native write raises instead of replacing a good model, and publishes the model and its labels sidecar
+  together with rollback to the previous artifacts on failure; literal `</s>` tokens and tokens starting
+  with the native default label prefix are escaped in documents, `label="</s>"` is rejected before
+  training, and a document with no native prediction gets a uniform probability row (and its first
+  class from `predict`) instead of an error or an all-zero row.
+- Documented, under "Coming from the GitHub code" below, the migrations for `parallelApply` verbosity,
+  `NBSVM` (`c=` to `sgd_alpha=`, the `binarize` default, prior serialized models),
+  `FastTextClassifier.predict_proba` arguments, and `postprocess_pretrained_vecs` POS suffixes.
 
 ### Coming from the GitHub code
 
@@ -177,6 +204,25 @@ against it needs these updates:
   `checkpoint_file_suffix` to separate runs of the same model.
 - Apex is no longer used: `apex_opt_level` is deprecated and ignored (it only warns), so it does not select
   the training precision any more. Use `use_mixed_precision` (`False`, `True`, `"bf16"` or `"fp16"`) instead.
+- `parallelApply(data, func, numCores, verbose, ...)` no longer takes the joblib verbosity as the fourth
+  positional argument: extra positional arguments are now passed to `func`. Pass verbosity as a keyword,
+  e.g. `parallelApply(data, func, numCores, verbose=0)`.
+- `NBSVM` renamed its SGD regularization parameter from `c=` to `sgd_alpha=` (the `alpha=` Naive Bayes
+  smoothing is unchanged), and its defaults now binarize features (`binarize=True`, one-hot values as in
+  the paper) instead of using raw counts: pass `binarize=False` for the previous counts. The fallback that
+  refolds estimators without stored folded weights only supports nlplay-fitted models carrying
+  `estimators_` and `ratios_`; models serialized by the prior GitHub implementation carry `classifiers`
+  instead (and have no `binarize`), so refit those rather than loading them.
+- `FastTextClassifier.predict_proba` no longer accepts `k_best=`, `threshold=` or
+  `order_by_confidence=`: it always returns the full probability matrix in `classes_` order (and
+  `predict_log_proba` its log). Take the top entries from the returned rows when only the best classes
+  are needed; `predict` still returns the single best class.
+- `postprocess_pretrained_vecs` no longer strips a POS suffix by default: it writes `run_VERB` where the
+  GitHub code wrote `run`, so a target vocabulary keyed by `run` would miss it. Pass
+  `strip_pos_suffix=True` for inputs whose words carry a single POS suffix.
+- `FastTextClassifier.save_model("m.bin")` no longer appends `.gz`: with `compress=True` (the default) the
+  gzipped model is written to exactly the requested path and that path is returned, so pass a path ending
+  in `.gz` explicitly if other code expects that suffix.
 
 ### Documentation
 

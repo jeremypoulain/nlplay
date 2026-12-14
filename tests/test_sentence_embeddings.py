@@ -3,6 +3,7 @@ import pytest
 import torch
 from torch import nn
 
+from nlplay.features.sentence_embeddings import SIFVectorizer, USIFVectorizer
 from nlplay.models.pytorch.sentence_embeddings import SIFEmbedding, USIFEmbedding
 
 
@@ -115,3 +116,59 @@ def test_cuda_tensor_embedding_keeps_buffers_on_the_same_device():
     model.fit_components(torch.tensor([[1, 2, 0], [3, 4, 0]], device="cuda"))
     assert model.components.shape == (1, 4)
     assert torch.isfinite(model(torch.tensor([[1, 2]], device="cuda"))).all()
+
+
+class _FakeKeyedVectors:
+    """The gensim KeyedVectors surface the vectorizers rely on: no values() mapping interface."""
+
+    def __init__(self, vectors):
+        self._vectors = dict(vectors)
+        self.vector_size = len(next(iter(self._vectors.values())))
+
+    def __contains__(self, word):
+        return word in self._vectors
+
+    def __getitem__(self, word):
+        return self._vectors[word]
+
+
+def test_sif_and_usif_accept_keyed_vectors():
+    vectors = {
+        "hello": np.array([1.0, 0.0]),
+        "world": np.array([0.0, 1.0]),
+        "foo": np.array([1.0, 1.0]),
+        "bar": np.array([2.0, 1.0]),
+    }
+    sentences = ["hello world", "foo bar", "hello foo", "world bar", "hello bar world"]
+    counts = {"hello": 1000.0, "world": 1.0, "foo": 1.0, "bar": 1.0}
+    for vectorizer in (
+        SIFVectorizer(_FakeKeyedVectors(vectors), n_components=1),
+        USIFVectorizer(_FakeKeyedVectors(vectors), word_counts=counts, m=1),
+        SIFVectorizer(vectors, n_components=1),  # the plain dict path keeps working
+    ):
+        out = vectorizer.fit_transform(sentences)
+        assert out.shape == (len(sentences), 2) and np.isfinite(out).all()
+        assert np.isfinite(vectorizer.transform(["hello unseen"])).all()
+
+
+def test_usif_all_unknown_fit_corpus_has_zero_lambdas_not_nan():
+    vectors = {
+        "hello": np.array([1.0, 0.0]),
+        "world": np.array([0.0, 1.0]),
+        "foo": np.array([1.0, 1.0]),
+    }
+    counts = {"hello": 1000.0, "world": 1.0, "foo": 1.0}
+    vectorizer = USIFVectorizer(vectors, word_counts=counts, m=2)
+    out = vectorizer.fit_transform(["zzz yyy", "qqq www"])
+    np.testing.assert_array_equal(vectorizer.lambdas_, [0.0, 0.0])
+    np.testing.assert_array_equal(out, np.zeros((2, 2)))
+    # Later sentences with known words average normally instead of turning NaN.
+    known = vectorizer.transform(["hello world"])
+    assert np.isfinite(known).all() and np.abs(known).sum() > 0
+
+    # m=0 on the same corpus keeps returning finite zero vectors, and a corpus with known
+    # words still gets lambdas summing to one.
+    zero_m = USIFVectorizer(vectors, word_counts=counts, m=0).fit_transform(["zzz yyy"])
+    np.testing.assert_array_equal(zero_m, np.zeros((1, 2)))
+    normal = USIFVectorizer(vectors, word_counts=counts, m=1).fit(["hello world", "hello foo", "world foo"])
+    assert np.isfinite(normal.lambdas_).all() and abs(normal.lambdas_.sum() - 1.0) < 1e-12
