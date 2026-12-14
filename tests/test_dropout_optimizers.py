@@ -1,5 +1,5 @@
 import copy
-import importlib
+import math
 import sys
 import warnings
 
@@ -23,12 +23,13 @@ from nlplay.models.pytorch.optimizer import schedulefree
 from nlplay.models.pytorch.optimizer.adabelief import AdaBelief
 from nlplay.models.pytorch.optimizer.adabound import AdaBound, AdaBoundW
 from nlplay.models.pytorch.optimizer.combined import CombinedOptimizer
-from nlplay.models.pytorch.optimizer.diffgrad import DiffGrad
+from nlplay.models.pytorch.optimizer.diffgrad import DiffGrad, friction_coefficient
 from nlplay.models.pytorch.optimizer.lookahead import Lookahead
 from nlplay.models.pytorch.optimizer.prodigy import Prodigy
+from nlplay.models.pytorch.optimizer.qhadam import QHAdam
 from nlplay.models.pytorch.optimizer.radam import PlainRAdam, RAdam
 from nlplay.models.pytorch.optimizer.ranger import Ranger
-from nlplay.models.pytorch.optimizer.schedulefree import AdamWScheduleFree
+from nlplay.models.pytorch.optimizer.schedulefree import AdamWScheduleFree, SGDScheduleFree
 from nlplay.models.pytorch.trainer import PytorchModelTrainer
 from nlplay.models.sklearn.classifiers.skl_fasttext import _fasttext_pybind
 
@@ -76,6 +77,35 @@ def test_weight_drop_lstm():
     assert "module.weight_hh_l0_raw" in names and "module.weight_hh_l0" not in names
 
 
+@pytest.mark.parametrize("factory,weight_name,shape", [
+    (lambda: nn.LSTM(4, 6, batch_first=True), "weight_hh_l0", (2, 3, 4)),
+    (lambda: nn.Linear(4, 3), "weight", (2, 4)),
+])
+@pytest.mark.parametrize("dropout", [0.5, 0.0])
+def test_weight_drop_train_eval_train(factory, weight_name, shape, dropout):
+    torch.manual_seed(0)
+    wrapped = WeightDrop(factory(), [weight_name], dropout=dropout)
+    x = torch.randn(shape)
+
+    def forward():
+        out = wrapped(x)
+        return out[0] if isinstance(out, tuple) else out
+
+    wrapped.train()
+    forward().sum().backward()
+    assert getattr(wrapped.module, weight_name + "_raw").grad is not None
+    wrapped.eval()
+    eval_out = forward()
+    assert torch.allclose(eval_out, forward())
+    # The dropped weight must never re-enter the parameter registry, or the next
+    # training forward fails assigning a plain Tensor to a Parameter name.
+    assert weight_name not in wrapped.module._parameters
+    assert weight_name + "_raw" in wrapped.module._parameters
+    wrapped.train()
+    forward().sum().backward()
+    assert weight_name not in wrapped.module._parameters
+
+
 def test_lookahead():
     torch.manual_seed(0)
     model = nn.Linear(5, 2)
@@ -105,18 +135,14 @@ def test_lookahead():
     assert other.step_count == 3 and torch.equal(other.slow_weights[0], opt.slow_weights[0])
 
 
-@pytest.mark.parametrize("module,name", [
-    ("adabelief", "AdaBelief"), ("adabound", "AdaBound"), ("adabound", "AdaBoundW"), ("diffgrad", "DiffGrad"),
-    ("qhadam", "QHAdam"), ("radam", "RAdam"), ("ranger", "Ranger"),
-])
-def test_optimizers_learn_without_warnings(module, name):
+@pytest.mark.parametrize("optimizer_class", [AdaBelief, AdaBound, AdaBoundW, DiffGrad, QHAdam, RAdam, Ranger])
+def test_optimizers_learn_without_warnings(optimizer_class):
     torch.manual_seed(0)
     model = nn.Sequential(nn.Linear(10, 16), nn.ReLU(), nn.Linear(16, 3))
     x, y = torch.randn(64, 10), torch.randint(0, 3, (64,))
     with warnings.catch_warnings():
         warnings.simplefilter("error")
-        cls = getattr(importlib.import_module(f"nlplay.models.pytorch.optimizer.{module}"), name)
-        opt = cls(model.parameters(), lr=1e-2)
+        opt = optimizer_class(model.parameters(), lr=1e-2)
         first = nn.functional.cross_entropy(model(x), y).item()
         for _ in range(100):
             opt.zero_grad()
@@ -240,6 +266,35 @@ def test_radam_group_learning_rates():
     torch.testing.assert_close(q, torch.tensor([0.999]))
 
 
+def test_diffgrad_follows_the_paper_update():
+    # Two steps of the paper's rule written out: Adam with its first moment scaled by
+    # sigmoid(|g_{t-1} - g_t|), g_0 = 0
+    lr, beta1, beta2, eps = 0.1, 0.9, 0.999, 1e-8
+    p = torch.tensor([1.0, -2.0, 0.5], requires_grad=True)
+    optimizer = DiffGrad([p], lr=lr, betas=(beta1, beta2), eps=eps)
+    grads = [torch.tensor([0.3, -0.1, 2.0]), torch.tensor([0.1, 0.4, 2.0])]
+    expected, m, v, previous = p.detach().clone(), torch.zeros(3), torch.zeros(3), torch.zeros(3)
+    for t, g in enumerate(grads, start=1):
+        p.grad = g.clone()
+        optimizer.step()
+        m, v = beta1 * m + (1 - beta1) * g, beta2 * v + (1 - beta2) * g * g
+        friction = 1 / (1 + torch.exp(-(previous - g).abs()))
+        step_size = lr * math.sqrt(1 - beta2 ** t) / (1 - beta1 ** t)
+        expected = expected - step_size * friction * m / (v.sqrt() + eps)
+        previous = g
+        torch.testing.assert_close(p.detach(), expected)
+
+
+@pytest.mark.parametrize("version", [1, 2])
+def test_diffgrad_variant_coefficients(version):
+    previous, grad = torch.tensor([0.0, 1.0, -3.0]), torch.tensor([0.0, -1.0, 1.0])
+    change = previous - grad
+    expected = torch.sigmoid(change) if version == 1 else 9 * torch.sigmoid(0.5 * change.abs()) - 4
+    torch.testing.assert_close(friction_coefficient(previous, grad, version), expected)
+    with pytest.raises(ValueError, match="version"):
+        DiffGrad([torch.zeros(1, requires_grad=True)], version=3)
+
+
 def test_diffgrad_previous_gradient_is_a_snapshot():
     p = torch.nn.Parameter(torch.ones(1))
     optimizer = DiffGrad([p])
@@ -272,6 +327,9 @@ def test_ranger_no_gc_and_resume_group_options():
     other.step()
     torch.testing.assert_close(p.grad, original_grad)
     assert not torch.equal(p, torch.ones_like(p))
+    # One unrectified step at lr=1e-3 with k=1 lookahead at the restored alpha=0.2:
+    # centralized or alpha=0.9 updates (the constructor settings) would land elsewhere.
+    torch.testing.assert_close(p, 1 - 0.001 * 0.2 * original_grad)
 
 
 def test_prodigy_rejects_mixed_lrs_before_any_state_update():
@@ -330,6 +388,11 @@ def test_combined_optimizer_closure_state_and_load_checks():
     lambda p: AdamWScheduleFree(p, betas=(0.0, 0.999)),
     lambda p: DiffGrad(p, eps=0.0),
     lambda p: AdaBound(p, lr=0.0),
+    lambda p: AdamWScheduleFree(p, betas=(0.9,)),
+    lambda p: RAdam(p, betas=(0.9, 0.999, 0.5)),
+    lambda p: DiffGrad(p, betas=(0.9,)),
+    lambda p: AdaBound(p, betas=(0.9,)),
+    lambda p: AdaBoundW(p, betas=(0.9, 0.999, 0.5)),
 ])
 def test_invalid_optimizer_hyperparameters_fail_at_construction(build):
     with pytest.raises(ValueError):
@@ -451,3 +514,234 @@ def test_from_fasttext_without_the_extra_names_it(monkeypatch):
     monkeypatch.setitem(sys.modules, "fasttext", None)
     with pytest.raises(ImportError, match=r"nlplay\[fasttext\]"):
         HashedFastText.from_fasttext(object())
+def test_lookahead_works_with_torch_schedulers():
+    for base in (
+        lambda p: torch.optim.SGD(p, lr=0.1),
+        lambda p: CombinedOptimizer([torch.optim.SGD(p, lr=0.1)]),
+    ):
+        p = nn.Parameter(torch.ones(1))
+        opt = Lookahead(base([p]), alpha=0.5, k=2)
+        assert isinstance(opt, torch.optim.Optimizer)
+        scheduler = torch.optim.lr_scheduler.StepLR(opt, step_size=1, gamma=0.5)
+        p.grad = torch.ones(1)
+        opt.step()
+        scheduler.step()
+        assert opt.param_groups[0]["lr"] == pytest.approx(0.05)
+        assert p.item() < 1.0
+
+
+def test_lookahead_checkpoint_restores_alpha_and_k():
+    p = nn.Parameter(torch.ones(1))
+    opt = Lookahead(torch.optim.SGD([p], lr=0.1), alpha=0.2, k=2)
+    p.grad = torch.ones(1)
+    opt.step()
+    state = opt.state_dict()
+    assert state["alpha"] == 0.2 and state["k"] == 2
+
+    resumed = Lookahead(torch.optim.SGD([p], lr=0.1), alpha=0.5, k=6)
+    resumed.load_state_dict(state)
+    assert resumed.alpha == 0.2 and resumed.k == 2 and resumed.step_count == 1
+    p.grad = torch.ones(1)
+    resumed.step()
+    # Second fast step synchronizes: slow = 1 + 0.2 * (0.8 - 1), not the default k=6 wait.
+    torch.testing.assert_close(p, torch.tensor([0.96]))
+
+    # Checkpoints saved before alpha/k were stored keep the loading wrapper's settings.
+    legacy = copy.deepcopy(state)
+    del legacy["alpha"], legacy["k"]
+    q = nn.Parameter(torch.ones(1))
+    other = Lookahead(torch.optim.SGD([q], lr=0.1), alpha=0.7, k=5)
+    other.load_state_dict(legacy)
+    assert other.alpha == 0.7 and other.k == 5
+    q.grad = torch.ones(1)
+    other.step()
+    torch.testing.assert_close(q, torch.tensor([0.9]))
+
+
+def test_lookahead_deepcopy_keeps_the_wrapper_state():
+    p = nn.Parameter(torch.ones(1))
+    opt = Lookahead(torch.optim.SGD([p], lr=0.1), alpha=0.2, k=2)
+    p.grad = torch.ones(1)
+    opt.step()
+    copied = copy.deepcopy(opt)
+    assert copied.alpha == 0.2 and copied.k == 2 and copied.step_count == 1
+    assert torch.equal(copied.slow_weights[0], torch.ones(1))
+    copied.param_groups[0]["params"][0].grad = torch.ones(1)
+    copied.step()
+    assert torch.equal(p, torch.tensor([0.9]))
+
+
+def test_ranger_group_threshold_below_four_stays_in_valid_domain():
+    # With the default betas, N_sma is about 3 at step 3 and 4.996 at step 5: a group
+    # threshold of 2 must not enter the rectified sqrt before N_sma exceeds 4.
+    p = nn.Parameter(torch.ones(1))
+    opt = Ranger([{"params": [p], "N_sma_threshhold": 2}], lr=1e-3, k=100)
+    for _ in range(4):
+        p.grad = torch.ones(1)
+        opt.step()
+    torch.testing.assert_close(p, torch.tensor([0.996]))
+    p.grad = torch.ones(1)
+    opt.step()
+    # Rectified from step 5: a smaller step than the unrectified 0.995.
+    assert 0.9959 < p.item() < 0.996
+
+
+def test_ranger_default_threshold_rectifies_only_above_five():
+    p = nn.Parameter(torch.ones(1))
+    opt = Ranger([p], lr=1e-3, k=100)
+    for _ in range(5):
+        p.grad = torch.ones(1)
+        opt.step()
+    torch.testing.assert_close(p, torch.tensor([0.995]))
+    p.grad = torch.ones(1)
+    opt.step()
+    # Rectified from step 6: a smaller step than the unrectified 0.994.
+    assert 0.9949 < p.item() < 0.995
+
+
+def test_prodigy_zero_lr_group_is_frozen_after_an_active_step():
+    active, frozen = nn.Parameter(torch.ones(1)), nn.Parameter(torch.ones(1))
+    opt = Prodigy([
+        {"params": [active], "lr": 1.0},
+        {"params": [frozen], "lr": 1.0, "weight_decay": 0.1, "decouple": False},
+    ])
+    active.grad = torch.ones(1)
+    frozen.grad = torch.ones(1)
+    opt.step()
+
+    frozen_before = frozen.detach().clone()
+    active_before = active.detach().clone()
+    exp_avg_before = opt.state[frozen]["exp_avg"].clone()
+    opt.param_groups[1]["lr"] = 0.0
+    active.grad = torch.ones(1)
+    frozen.grad = torch.ones(1)
+    opt.step()
+    assert torch.equal(frozen, frozen_before)
+    assert torch.equal(frozen.grad, torch.ones(1))
+    assert opt.state[frozen]["step"] == 1
+    assert torch.equal(opt.state[frozen]["exp_avg"], exp_avg_before)
+    assert not torch.equal(active, active_before)
+    # The shared estimate stays in sync across groups even while one is frozen.
+    assert opt.param_groups[0]["k"] == opt.param_groups[1]["k"]
+
+    opt.param_groups[1]["lr"] = 1.0
+    active.grad = torch.ones(1)
+    frozen.grad = torch.ones(1)
+    opt.step()
+    assert not torch.equal(frozen, frozen_before)
+
+
+@pytest.mark.parametrize("beta1", [0.9, 0.0])
+def test_prodigy_group_frozen_from_the_start_gets_no_state_or_decay(beta1):
+    frozen, active = nn.Parameter(torch.ones(1)), nn.Parameter(torch.ones(1))
+    opt = Prodigy(
+        [
+            {"params": [frozen], "lr": 0.0, "weight_decay": 0.5, "decouple": True},
+            {"params": [active], "lr": 1.0},
+        ],
+        betas=(beta1, 0.999),
+    )
+    for _ in range(2):
+        frozen.grad = torch.ones(1)
+        active.grad = torch.ones(1)
+        opt.step()
+    assert torch.equal(frozen, torch.ones(1))
+    assert frozen not in opt.state
+    assert not torch.equal(active, torch.ones(1))
+    assert opt.param_groups[0]["k"] == opt.param_groups[1]["k"] == 2
+
+    # With every group at lr=0 the whole pass is a no-op, gradients included.
+    opt.param_groups[1]["lr"] = 0.0
+    active_before = active.detach().clone()
+    active.grad = torch.ones(1)
+    frozen.grad = torch.ones(1)
+    opt.step()
+    assert torch.equal(active, active_before)
+    assert torch.equal(frozen.grad, torch.ones(1))
+    assert [group["k"] for group in opt.param_groups] == [2, 2]
+
+
+@pytest.mark.parametrize("build", [
+    lambda p: AdamWScheduleFree([{"params": [p], "betas": (0.0, 0.999)}]),
+    lambda p: AdamWScheduleFree([{"params": [p], "betas": (1.0, 0.999)}]),
+    lambda p: AdamWScheduleFree([{"params": [p], "betas": (0.5, 1.0)}]),
+    lambda p: AdamWScheduleFree([{"params": [p], "betas": (0.5,)}]),
+    lambda p: SGDScheduleFree([{"params": [p], "momentum": 0.0}]),
+    lambda p: SGDScheduleFree([{"params": [p], "momentum": 1.0}]),
+])
+def test_schedule_free_rejects_invalid_group_interpolation(build):
+    with pytest.raises(ValueError):
+        build(nn.Parameter(torch.ones(1)))
+
+
+def test_schedule_free_accepts_valid_group_interpolation_overrides():
+    adam_param = nn.Parameter(torch.ones(1))
+    sgd_param = nn.Parameter(torch.ones(1))
+    cases = [
+        (AdamWScheduleFree([{"params": [adam_param], "betas": (0.5, 0.999)}], lr=0.01), adam_param),
+        (SGDScheduleFree([{"params": [sgd_param], "momentum": 0.5}], lr=0.1), sgd_param),
+    ]
+    for opt, param in cases:
+        opt.train()
+        param.grad = torch.ones(1)
+        opt.step()
+        opt.eval()
+        assert torch.isfinite(param).all()
+        assert not torch.equal(param, torch.ones(1))
+
+
+def test_schedule_free_add_param_group_validates_interpolation():
+    opt = AdamWScheduleFree([nn.Parameter(torch.ones(1))], lr=0.01)
+    with pytest.raises(ValueError):
+        opt.add_param_group({"params": [nn.Parameter(torch.ones(1))], "betas": (0.0, 0.999)})
+    assert len(opt.param_groups) == 1
+
+    sgd = SGDScheduleFree([nn.Parameter(torch.ones(1))], lr=0.1)
+    with pytest.raises(ValueError):
+        sgd.add_param_group({"params": [nn.Parameter(torch.ones(1))], "momentum": 0.0})
+    assert len(sgd.param_groups) == 1
+
+
+def test_schedule_free_mutated_interpolation_fails_before_switching():
+    p = nn.Parameter(torch.ones(1))
+    opt = AdamWScheduleFree([p], lr=0.01)
+    opt.train()
+    opt.param_groups[0]["betas"] = (0.0, 0.999)
+    with pytest.raises(ValueError):
+        opt.eval()
+    assert opt.param_groups[0]["train_mode"] is True
+    assert torch.equal(p, torch.ones(1))
+
+
+@pytest.mark.parametrize("optimizer_class,kwargs", [
+    (AdamWScheduleFree, {"lr": 0.01}),
+    (SGDScheduleFree, {"lr": 0.1}),
+])
+def test_schedule_free_step_requires_every_group_in_train_mode(optimizer_class, kwargs):
+    p, q = nn.Parameter(torch.ones(1)), nn.Parameter(torch.ones(1))
+    opt = optimizer_class([p], **kwargs)
+    opt.train()
+    opt.add_param_group({"params": [q]})
+    calls = []
+
+    def closure():
+        calls.append(1)
+        return torch.tensor(0.0)
+
+    p.grad = torch.ones(1)
+    q.grad = torch.ones(1)
+    with pytest.raises(RuntimeError, match="not in train mode"):
+        opt.step(closure)
+    assert calls == []
+    assert torch.equal(p, torch.ones(1)) and torch.equal(q, torch.ones(1))
+    assert [group["k"] for group in opt.param_groups] == [0, 0]
+
+    opt.train()
+    for _ in range(10):
+        p.grad = torch.ones(1)
+        q.grad = torch.ones(1)
+        opt.step()
+    train_point = q.detach().clone()
+    opt.eval()
+    assert [group["train_mode"] for group in opt.param_groups] == [False, False]
+    assert not torch.equal(q, train_point)

@@ -89,7 +89,13 @@ class WeightDrop(nn.Module):
     def _setweights(self):
         for name_w in self.weights_to_drop:
             raw_w = getattr(self.module, name_w + "_raw")
-            setattr(self.module, name_w, F.dropout(raw_w, p=self.dropout, training=self.training))
+            dropped = F.dropout(raw_w, p=self.dropout, training=self.training)
+            # F.dropout returns its input unchanged in eval mode (and for p=0): assigning the raw
+            # Parameter would register it under name_w, and the next training assignment of a plain
+            # Tensor would then raise TypeError. A clone is a plain Tensor keeping the gradient link.
+            if isinstance(dropped, Parameter):
+                dropped = dropped.clone()
+            setattr(self.module, name_w, dropped)
 
     def forward(self, *args, **kwargs):
         self._setweights()

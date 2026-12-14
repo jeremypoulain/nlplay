@@ -24,9 +24,25 @@ class _ScheduleFree(torch.optim.Optimizer):
     def _momentum(self, group) -> float:
         raise NotImplementedError
 
+    def _validate_group_interpolation(self, group) -> None:
+        raise NotImplementedError
+
+    def _validate_groups(self) -> None:
+        for group in self.param_groups:
+            self._validate_group_interpolation(group)
+
+    def add_param_group(self, param_group):
+        # Torch's Optimizer.__init__ routes every initial group through this method, with
+        # self.defaults already set, so validating here covers the constructor groups and
+        # groups added later, before anything is registered.
+        if isinstance(param_group, dict):
+            self._validate_group_interpolation({**self.defaults, **param_group})
+        super().add_param_group(param_group)
+
     @torch.no_grad()
     def eval(self):
         """Switch the parameters to the averaged point x, for evaluation and checkpoints."""
+        self._validate_groups()
         for group in self.param_groups:
             if group["train_mode"]:
                 momentum = self._momentum(group)
@@ -39,6 +55,7 @@ class _ScheduleFree(torch.optim.Optimizer):
     @torch.no_grad()
     def train(self):
         """Switch the parameters to the training point y."""
+        self._validate_groups()
         for group in self.param_groups:
             if not group["train_mode"]:
                 momentum = self._momentum(group)
@@ -61,7 +78,8 @@ class _ScheduleFree(torch.optim.Optimizer):
         return lr, ckp1
 
     def _check_train_mode(self):
-        if not self.param_groups[0]["train_mode"]:
+        self._validate_groups()
+        if not self.param_groups or not all(group["train_mode"] for group in self.param_groups):
             raise RuntimeError(
                 "The optimizer is not in train mode, call optimizer.train() before training and "
                 "optimizer.eval() before evaluating"
@@ -101,6 +119,15 @@ class AdamWScheduleFree(_ScheduleFree):
 
     def _momentum(self, group) -> float:
         return group["betas"][0]
+
+    def _validate_group_interpolation(self, group) -> None:
+        betas = group["betas"]
+        if len(betas) != 2:
+            raise ValueError(f"betas must contain exactly two values: {betas}")
+        if not 0.0 < betas[0] < 1.0:
+            raise ValueError("betas[0] must be in ]0, 1[, the train / eval interpolation divides by it")
+        if not 0.0 <= betas[1] < 1.0:
+            raise ValueError("betas[1] must be in [0, 1[")
 
     @torch.no_grad()
     def step(self, closure: Callable[[], float] | None = None):
@@ -168,6 +195,10 @@ class SGDScheduleFree(_ScheduleFree):
 
     def _momentum(self, group) -> float:
         return group["momentum"]
+
+    def _validate_group_interpolation(self, group) -> None:
+        if not 0.0 < group["momentum"] < 1.0:
+            raise ValueError("momentum must be in ]0, 1[, the train / eval interpolation divides by it")
 
     @torch.no_grad()
     def step(self, closure: Callable[[], float] | None = None):

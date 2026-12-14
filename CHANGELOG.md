@@ -56,6 +56,8 @@ First public release on PyPI.
 ### Fixed
 
 - CUDA loaders skip pinning sparse CSR batches on PyTorch 2.4.
+- `DiffGrad` is rewritten from the paper's update rule (same API, saved state and results up to float rounding),
+  so it no longer derives from code published without a license.
 - Dataset refreshes publish all partitions together. Unversioned 20 Newsgroups caches are rebuilt using the original label-first column order.
 - Dataset refreshes remove generations older than the previous one once they are an hour old, so repeated
   refreshes no longer leave a full copy of the dataset behind.
@@ -82,6 +84,15 @@ First public release on PyPI.
 - SRU/SRU++ on CUDA with float16 or bfloat16 weights: backward now recomputes the gates from the cell state at
   the accumulation precision the forward pass used, instead of that state rounded to the weight dtype, which
   changed gradients of later steps.
+- PyTorch optimizers and dropout: `WeightDrop` keeps dropped weights out of the parameter registry, so a
+  train / eval / train sequence no longer raises `TypeError`; `Lookahead` is a `torch.optim.Optimizer` again
+  (schedulers accept it) and its checkpoint stores `alpha` and `k`; Prodigy truly freezes `lr=0` groups
+  (parameters, gradients and per-parameter state); Ranger stays in the rectification domain for per-group
+  `N_sma_threshhold` below 4; Schedule-Free optimizers validate each group's interpolation coefficient when
+  the group is registered and require every group to be in train mode before stepping; the shared Adam
+  hyperparameter check rejects `betas` that do not contain exactly two values.
+- Learning-rate schedules (`linear_decay`, `cosine_decay`) return their floor at and after `total_steps`,
+  including when the warmup consumes the whole schedule.
 - SRU/SRU++ pure-PyTorch recurrence (CPU training and the GPU fallback): padded positions are selected with a
   boolean mask and their projections are zeroed before the gates, so a non-finite padded value no longer reaches
   the carried state or the gradients, and a training-mode cell-dropout mask under `no_grad` runs the Python loop

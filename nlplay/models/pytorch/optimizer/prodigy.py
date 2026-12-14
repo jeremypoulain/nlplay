@@ -86,6 +86,8 @@ class Prodigy(torch.optim.Optimizer):
 
         # Statistics of the learning rate estimate
         for group in self.param_groups:
+            if group["lr"] == 0.0:
+                continue
             decay, group_lr, d0, slice_p = group["weight_decay"], group["lr"], group["d0"], group["slice_p"]
             for p in group["params"]:
                 if p.grad is None:
@@ -128,7 +130,12 @@ class Prodigy(torch.optim.Optimizer):
 
         # Adam step with the estimated learning rate
         for group in self.param_groups:
+            # Shared estimate bookkeeping also advances for a frozen group: it is stored in
+            # every group and read back from the first one, even while that group is frozen.
             group.update(d_numerator=global_d_numerator, d_denom=d_denom, d=d, d_max=d_max, d_hat=d_hat)
+            group["k"] += 1
+            if group["lr"] == 0.0:
+                continue
             for p in group["params"]:
                 if p.grad is None:
                     continue
@@ -141,5 +148,4 @@ class Prodigy(torch.optim.Optimizer):
                     p.addcdiv_(state["exp_avg"], denom, value=-dlr)
                 else:
                     p.addcdiv_(p.grad, denom, value=-dlr * d)
-            group["k"] += 1
         return loss
