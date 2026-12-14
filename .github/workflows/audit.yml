@@ -1,0 +1,37 @@
+name: Dependency audit
+
+# Checks the resolved dependencies against the PyPI and OSV advisory databases. The weekly run reports
+# advisories published after the last change, when no pull request would trigger the check.
+on:
+  pull_request:
+  push:
+    branches: [master]
+  schedule:
+    - cron: "0 6 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  pip-audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065  # v5.6.0
+        with:
+          python-version: "3.13"
+      - name: Install nlplay with its extras (CPU torch; fasttext is left out, it builds from source)
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install torch --index-url https://download.pytorch.org/whl/cpu
+          python -m pip install ".[hf,tuning,explore,sru]" pip-audit
+      - name: Audit the installed packages
+        # Audits a frozen list rather than the environment: torch from the PyTorch index carries a local
+        # version (2.x.y+cpu) that pip-audit cannot look up, so the suffix is stripped to audit the public
+        # release. nlplay itself is installed from the checkout and left out.
+        run: |
+          python -m pip freeze --exclude-editable | grep -viE '^nlplay( |=|@)' | sed -E 's/\+[^ ;]+//' > audit-requirements.txt
+          python -m pip_audit -r audit-requirements.txt --no-deps --disable-pip --strict --progress-spinner off --desc on
