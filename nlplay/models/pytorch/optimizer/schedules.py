@@ -9,6 +9,8 @@ def linear_decay(total_steps: int, warmup_steps: int = 0) -> Callable[[int], flo
     :returns: LambdaLR multiplier, linear warmup then linear decay to 0 (fastText lr * (1 - progress)).
     """
     def factor(step: int) -> float:
+        if step >= total_steps:
+            return 0.0
         if step < warmup_steps:
             return (step + 1) / warmup_steps
         return max(0.0, 1.0 - (step - warmup_steps) / max(1, total_steps - warmup_steps))
@@ -24,6 +26,8 @@ def cosine_decay(total_steps: int, warmup_steps: int = 0, min_factor: float = 0.
     :returns: LambdaLR multiplier, linear warmup then cosine decay from 1 to min_factor.
     """
     def factor(step: int) -> float:
+        if step >= total_steps:
+            return min_factor
         if step < warmup_steps:
             return (step + 1) / warmup_steps
         progress = min(1.0, (step - warmup_steps) / max(1, total_steps - warmup_steps))

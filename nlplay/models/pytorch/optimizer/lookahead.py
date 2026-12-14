@@ -7,10 +7,18 @@ Source   : https://github.com/lonePatient/lookahead_pytorch
 Note     : Wrapper around any optimizer: the fast weights take k steps of the base optimizer, then the slow
            weights move by alpha towards them and the fast weights restart from the slow ones.
 """
+from collections import OrderedDict
+
 import torch
 
 
-class Lookahead:
+class Lookahead(torch.optim.Optimizer):
+    """
+    Optimizer subclass so that torch lr schedulers accept the wrapper (they reject plain classes
+    since PyTorch 2.4). The parameter groups and the per-parameter state stay delegated to the
+    base optimizer, which may itself be a plain CombinedOptimizer.
+    """
+
     def __init__(self, base_optimizer, alpha: float = 0.5, k: int = 6):
         """
         :param base_optimizer: inner optimizer, e.g. torch.optim.AdamW or a CombinedOptimizer.
@@ -27,6 +35,35 @@ class Lookahead:
         self.step_count = 0
         # Slow weights start from the initial weights, as in the paper
         self.slow_weights = [p.detach().clone() for p in self._params()]
+        # Optimizer plumbing (defaults and step / state_dict hooks) without calling
+        # Optimizer.__init__, which would take over param_groups and state from the base.
+        self.defaults = dict(alpha=alpha, k=k)
+        self._optimizer_step_pre_hooks = OrderedDict()
+        self._optimizer_step_post_hooks = OrderedDict()
+        self._optimizer_state_dict_pre_hooks = OrderedDict()
+        self._optimizer_state_dict_post_hooks = OrderedDict()
+        self._optimizer_load_state_dict_pre_hooks = OrderedDict()
+        self._optimizer_load_state_dict_post_hooks = OrderedDict()
+        self._warned_capturable_if_run_uncaptured = True
+        if hasattr(self, "_patch_step_function"):
+            self._patch_step_function()
+
+    def __getstate__(self):
+        # The Optimizer default would keep only defaults/state/param_groups and lose the wrapper.
+        return dict(self.__dict__)
+
+    def __setstate__(self, state):
+        self.__dict__.update(state)
+        # Objects pickled while Lookahead was a plain class carry no Optimizer plumbing.
+        self.__dict__.setdefault("defaults", dict(alpha=getattr(self, "alpha", 0.5), k=getattr(self, "k", 6)))
+        for hook_name in (
+            "_optimizer_step_pre_hooks", "_optimizer_step_post_hooks", "_optimizer_state_dict_pre_hooks",
+            "_optimizer_state_dict_post_hooks", "_optimizer_load_state_dict_pre_hooks",
+            "_optimizer_load_state_dict_post_hooks",
+        ):
+            self.__dict__.setdefault(hook_name, OrderedDict())
+        if hasattr(self, "_patch_step_function"):
+            self._patch_step_function()
 
     def _params(self):
         return [p for group in self.param_groups for p in group["params"]]
@@ -52,6 +89,20 @@ class Lookahead:
     def zero_grad(self, set_to_none: bool = True):
         self.base_optimizer.zero_grad(set_to_none=set_to_none)
 
+    def add_param_group(self, param_group):
+        add = getattr(self.base_optimizer, "add_param_group", None)
+        if add is None:
+            raise TypeError(
+                "Cannot add a parameter group to a Lookahead wrapping an optimizer without "
+                "add_param_group, such as a CombinedOptimizer"
+            )
+        add(param_group)
+        # The base converted params to a list in place; their slow weights start from here.
+        params = param_group["params"]
+        if isinstance(params, torch.Tensor):
+            params = [params]
+        self.slow_weights.extend(p.detach().clone() for p in params)
+
     def _align_slow_weights(self):
         # The model may move (e.g. .to("cuda") or .double()) after the wrapper is built
         self.slow_weights = [
@@ -75,14 +126,34 @@ class Lookahead:
         return loss
 
     def state_dict(self) -> dict:
+        for pre_hook in self._optimizer_state_dict_pre_hooks.values():
+            pre_hook(self)
         # Slow weights stored in parameter order, so that the state can be loaded in another process
-        return {
+        state_dict = {
             "base": self.base_optimizer.state_dict(),
             "slow_weights": [w.clone() for w in self.slow_weights],
             "step_count": self.step_count,
+            "alpha": self.alpha,
+            "k": self.k,
         }
+        for post_hook in self._optimizer_state_dict_post_hooks.values():
+            hook_result = post_hook(self, state_dict)
+            if hook_result is not None:
+                state_dict = hook_result
+        return state_dict
 
     def load_state_dict(self, state_dict: dict):
+        for pre_hook in self._optimizer_load_state_dict_pre_hooks.values():
+            hook_result = pre_hook(self, state_dict)
+            if hook_result is not None:
+                state_dict = hook_result
+        # Checkpoints saved before alpha/k were stored keep this wrapper's own settings.
+        alpha = state_dict.get("alpha", self.alpha)
+        k = state_dict.get("k", self.k)
+        if not 0.0 <= alpha <= 1.0:
+            raise ValueError(f"Invalid slow update rate: {alpha}")
+        if k < 1:
+            raise ValueError(f"Invalid lookahead steps: {k}")
         if len(state_dict["slow_weights"]) != len(self.slow_weights):
             raise ValueError("The Lookahead state does not match the number of parameters")
         self.base_optimizer.load_state_dict(state_dict["base"])
@@ -91,3 +162,8 @@ class Lookahead:
             for slow, saved in zip(self.slow_weights, state_dict["slow_weights"]):
                 slow.copy_(saved)
         self.step_count = state_dict["step_count"]
+        self.alpha = alpha
+        self.k = k
+        self.defaults.update(alpha=alpha, k=k)
+        for post_hook in self._optimizer_load_state_dict_post_hooks.values():
+            post_hook(self)

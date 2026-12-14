@@ -10,6 +10,8 @@ def check_adam_hyperparameters(lr: float, betas: tuple[float, float], eps: float
         raise ValueError(f"Invalid learning rate: {lr}")
     if not eps > 0.0:
         raise ValueError(f"Invalid epsilon value: {eps}")
+    if len(betas) != 2:
+        raise ValueError(f"betas must contain exactly two values: {betas}")
     for index, beta in enumerate(betas):
         if not 0.0 <= beta < 1.0:
             raise ValueError(f"Invalid beta parameter at index {index}: {beta}")

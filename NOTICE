@@ -40,8 +40,9 @@ LICENSES/<owner>_<repository>.txt and ships with every distribution.
   (BSD-2-Clause).
 
 - DiffGrad — nlplay/models/pytorch/optimizer/diffgrad.py
-  adapted from https://github.com/lessw2020/Best-Deep-Learning-Optimizers
-  (Apache-2.0) and https://github.com/shivram1987/diffGrad.
+  written from the paper (https://arxiv.org/abs/1909.11015); its version 1 and 2
+  coefficients follow https://github.com/lessw2020/Best-Deep-Learning-Optimizers
+  (Apache-2.0).
 
 - Ranger — nlplay/models/pytorch/optimizer/ranger.py
   adapted from https://github.com/lessw2020/Ranger-Deep-Learning-Optimizer
