@@ -10,9 +10,11 @@ import math
 import torch
 from torch.optim.optimizer import Optimizer
 
+from nlplay.models.pytorch.optimizer.validation import check_adam_hyperparameters
+
 
 class DiffGrad(Optimizer):
-    """
+    r"""
     Implements diffGrad algorithm. It is modified from the pytorch implementation of Adam.
     It has been proposed in ``_.
     Arguments:
@@ -38,16 +40,11 @@ class DiffGrad(Optimizer):
     def __init__(
         self, params, lr=1e-3, betas=(0.9, 0.999), eps=1e-8, version=0, weight_decay=0
     ):
-        if not 0.0 <= lr:
-            raise ValueError("Invalid learning rate: {}".format(lr))
-        if not 0.0 <= eps:
-            raise ValueError("Invalid epsilon value: {}".format(eps))
-        if not 0.0 <= betas[0] < 1.0:
-            raise ValueError("Invalid beta parameter at index 0: {}".format(betas[0]))
-        if not 0.0 <= betas[1] < 1.0:
-            raise ValueError("Invalid beta parameter at index 1: {}".format(betas[1]))
+        check_adam_hyperparameters(lr, betas, eps, weight_decay)
 
-        defaults = dict(lr=lr, betas=betas, eps=eps, weight_decay=weight_decay)
+        if version not in (0, 1, 2):
+            raise ValueError(f"Invalid diffGrad version: {version}")
+        defaults = dict(lr=lr, betas=betas, eps=eps, weight_decay=weight_decay, version=version)
 
         super().__init__(params, defaults)
 
@@ -99,11 +96,11 @@ class DiffGrad(Optimizer):
                 state["step"] += 1
 
                 if group["weight_decay"] != 0:
-                    grad.add_(group["weight_decay"], p.data)
+                    grad = grad.add(p.data, alpha=group["weight_decay"])
 
                 # Decay the first and second moment running average coefficient
-                exp_avg.mul_(beta1).add_(1 - beta1, grad)
-                exp_avg_sq.mul_(beta2).addcmul_(1 - beta2, grad, grad)
+                exp_avg.mul_(beta1).add_(grad, alpha=1 - beta1)
+                exp_avg_sq.mul_(beta2).addcmul_(grad, grad, value=1 - beta2)
                 denom = exp_avg_sq.sqrt().add_(group["eps"])
 
                 bias_correction1 = 1 - beta1 ** state["step"]
@@ -111,27 +108,27 @@ class DiffGrad(Optimizer):
 
                 # compute diffgrad coefficient (dfc)
 
-                if self.version == 0:
+                if group.get("version", self.version) == 0:
                     diff = abs(previous_grad - grad)
-                elif self.version == 1:
+                elif group.get("version", self.version) == 1:
                     diff = previous_grad - grad
-                elif self.version == 2:
+                elif group.get("version", self.version) == 2:
                     diff = 0.5 * abs(previous_grad - grad)
 
-                if self.version == 0 or self.version == 1:
+                if group.get("version", self.version) == 0 or group.get("version", self.version) == 1:
                     dfc = 1.0 / (1.0 + torch.exp(-diff))
-                elif self.version == 2:
+                elif group.get("version", self.version) == 2:
                     dfc = (
                         9.0 / (1.0 + torch.exp(-diff)) - 4
                     )  # DFC2 = 9/(1+e-(.5/g/)-4 #range .5,5
 
-                state["previous_grad"] = grad
+                state["previous_grad"] = grad.clone()
 
                 # update momentum with dfc
                 exp_avg1 = exp_avg * dfc
 
                 step_size = group["lr"] * math.sqrt(bias_correction2) / bias_correction1
 
-                p.data.addcdiv_(-step_size, exp_avg1, denom)
+                p.data.addcdiv_(exp_avg1, denom, value=-step_size)
 
         return loss

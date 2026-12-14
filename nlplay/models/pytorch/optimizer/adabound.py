@@ -9,6 +9,8 @@ import math
 import torch
 from torch.optim.optimizer import Optimizer
 
+from nlplay.models.pytorch.optimizer.validation import check_adam_hyperparameters
+
 
 class AdaBound(Optimizer):
     """
@@ -41,17 +43,11 @@ class AdaBound(Optimizer):
         weight_decay=0,
         amsbound=False,
     ):
-        if not 0.0 <= lr:
-            raise ValueError("Invalid learning rate: {}".format(lr))
-        if not 0.0 <= eps:
-            raise ValueError("Invalid epsilon value: {}".format(eps))
-        if not 0.0 <= betas[0] < 1.0:
-            raise ValueError("Invalid beta parameter at index 0: {}".format(betas[0]))
-        if not 0.0 <= betas[1] < 1.0:
-            raise ValueError("Invalid beta parameter at index 1: {}".format(betas[1]))
+        # lr > 0: the bounds scale with lr / base_lr, the initial learning rate
+        check_adam_hyperparameters(lr, betas, eps, weight_decay, positive_lr=True)
         if not 0.0 <= final_lr:
             raise ValueError("Invalid final learning rate: {}".format(final_lr))
-        if not 0.0 <= gamma < 1.0:
+        if not 0.0 < gamma < 1.0:
             raise ValueError("Invalid gamma parameter: {}".format(gamma))
         defaults = dict(
             lr=lr,
@@ -64,12 +60,18 @@ class AdaBound(Optimizer):
         )
         super(AdaBound, self).__init__(params, defaults)
 
-        self.base_lrs = list(map(lambda group: group["lr"], self.param_groups))
+        for group in self.param_groups:
+            group.setdefault("base_lr", group["lr"])
 
     def __setstate__(self, state):
+        original_groups = getattr(self, "param_groups", ())
         super(AdaBound, self).__setstate__(state)
-        for group in self.param_groups:
+        for index, group in enumerate(self.param_groups):
             group.setdefault("amsbound", False)
+            # Old checkpoints omitted the base rate. Prefer the scheduler's
+            # recorded initial rate, then the original optimizer constructor.
+            original = original_groups[index] if index < len(original_groups) else group
+            group.setdefault("base_lr", group.get("initial_lr", original.get("base_lr", original["lr"])))
 
     def step(self, closure=None):
         """Performs a single optimization step.
@@ -81,7 +83,8 @@ class AdaBound(Optimizer):
         if closure is not None:
             loss = closure()
 
-        for group, base_lr in zip(self.param_groups, self.base_lrs):
+        for group in self.param_groups:
+            base_lr = group.setdefault("base_lr", group["lr"])
             for p in group["params"]:
                 if p.grad is None:
                     continue
@@ -113,11 +116,11 @@ class AdaBound(Optimizer):
                 state["step"] += 1
 
                 if group["weight_decay"] != 0:
-                    grad = grad.add(group["weight_decay"], p.data)
+                    grad = grad.add(p.data, alpha=group["weight_decay"])
 
                 # Decay the first and second moment running average coefficient
-                exp_avg.mul_(beta1).add_(1 - beta1, grad)
-                exp_avg_sq.mul_(beta2).addcmul_(1 - beta2, grad, grad)
+                exp_avg.mul_(beta1).add_(grad, alpha=1 - beta1)
+                exp_avg_sq.mul_(beta2).addcmul_(grad, grad, value=1 - beta2)
                 if amsbound:
                     # Maintains the maximum of all 2nd moment running avg. till now
                     torch.max(max_exp_avg_sq, exp_avg_sq, out=max_exp_avg_sq)
@@ -173,17 +176,11 @@ class AdaBoundW(Optimizer):
         weight_decay=0,
         amsbound=False,
     ):
-        if not 0.0 <= lr:
-            raise ValueError("Invalid learning rate: {}".format(lr))
-        if not 0.0 <= eps:
-            raise ValueError("Invalid epsilon value: {}".format(eps))
-        if not 0.0 <= betas[0] < 1.0:
-            raise ValueError("Invalid beta parameter at index 0: {}".format(betas[0]))
-        if not 0.0 <= betas[1] < 1.0:
-            raise ValueError("Invalid beta parameter at index 1: {}".format(betas[1]))
+        # lr > 0: the bounds scale with lr / base_lr, the initial learning rate
+        check_adam_hyperparameters(lr, betas, eps, weight_decay, positive_lr=True)
         if not 0.0 <= final_lr:
             raise ValueError("Invalid final learning rate: {}".format(final_lr))
-        if not 0.0 <= gamma < 1.0:
+        if not 0.0 < gamma < 1.0:
             raise ValueError("Invalid gamma parameter: {}".format(gamma))
         defaults = dict(
             lr=lr,
@@ -196,12 +193,18 @@ class AdaBoundW(Optimizer):
         )
         super(AdaBoundW, self).__init__(params, defaults)
 
-        self.base_lrs = list(map(lambda group: group["lr"], self.param_groups))
+        for group in self.param_groups:
+            group.setdefault("base_lr", group["lr"])
 
     def __setstate__(self, state):
+        original_groups = getattr(self, "param_groups", ())
         super(AdaBoundW, self).__setstate__(state)
-        for group in self.param_groups:
+        for index, group in enumerate(self.param_groups):
             group.setdefault("amsbound", False)
+            # Old checkpoints omitted the base rate. Prefer the scheduler's
+            # recorded initial rate, then the original optimizer constructor.
+            original = original_groups[index] if index < len(original_groups) else group
+            group.setdefault("base_lr", group.get("initial_lr", original.get("base_lr", original["lr"])))
 
     def step(self, closure=None):
         """Performs a single optimization step.
@@ -213,7 +216,8 @@ class AdaBoundW(Optimizer):
         if closure is not None:
             loss = closure()
 
-        for group, base_lr in zip(self.param_groups, self.base_lrs):
+        for group in self.param_groups:
+            base_lr = group.setdefault("base_lr", group["lr"])
             for p in group["params"]:
                 if p.grad is None:
                     continue
@@ -245,8 +249,8 @@ class AdaBoundW(Optimizer):
                 state["step"] += 1
 
                 # Decay the first and second moment running average coefficient
-                exp_avg.mul_(beta1).add_(1 - beta1, grad)
-                exp_avg_sq.mul_(beta2).addcmul_(1 - beta2, grad, grad)
+                exp_avg.mul_(beta1).add_(grad, alpha=1 - beta1)
+                exp_avg_sq.mul_(beta2).addcmul_(grad, grad, value=1 - beta2)
                 if amsbound:
                     # Maintains the maximum of all 2nd moment running avg. till now
                     torch.max(max_exp_avg_sq, exp_avg_sq, out=max_exp_avg_sq)

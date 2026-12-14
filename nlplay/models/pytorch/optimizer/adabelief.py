@@ -65,21 +65,14 @@ class AdaBelief(Optimizer):
         if not 0.0 <= betas[1] < 1.0:
             raise ValueError("Invalid beta parameter at index 1: {}".format(betas[1]))
         defaults = dict(
-            lr=lr, betas=betas, eps=eps, weight_decay=weight_decay, amsgrad=amsgrad
+            lr=lr, betas=betas, eps=eps, weight_decay=weight_decay, amsgrad=amsgrad,
+            weight_decouple=weight_decouple, fixed_decay=fixed_decay, rectify=rectify
         )
         super(AdaBelief, self).__init__(params, defaults)
 
         self.weight_decouple = weight_decouple
         self.rectify = rectify
         self.fixed_decay = fixed_decay
-        if self.weight_decouple:
-            print("Weight decoupling enabled in AdaBelief")
-            if self.fixed_decay:
-                print("Weight decay fixed")
-        if self.rectify:
-            print("Rectification enabled in AdaBelief")
-        if amsgrad:
-            print("AMS enabled in AdaBelief")
 
     def __setstate__(self, state):
         super(AdaBelief, self).__setstate__(state)
@@ -93,6 +86,7 @@ class AdaBelief(Optimizer):
                 amsgrad = group["amsgrad"]
 
                 # State initialization
+                state["rho_inf"] = 2.0 / (1.0 - group["betas"][1]) - 1.0
                 state["step"] = 0
                 # Exponential moving average of gradient values
                 state["exp_avg"] = (
@@ -175,42 +169,37 @@ class AdaBelief(Optimizer):
                 bias_correction2 = 1 - beta2 ** state["step"]
 
                 # perform weight decay, check if decoupled weight decay
-                if self.weight_decouple:
-                    if not self.fixed_decay:
+                if group.get("weight_decouple", self.weight_decouple):
+                    if not group.get("fixed_decay", self.fixed_decay):
                         p.data.mul_(1.0 - group["lr"] * group["weight_decay"])
                     else:
                         p.data.mul_(1.0 - group["weight_decay"])
                 else:
                     if group["weight_decay"] != 0:
-                        grad.add_(group["weight_decay"], p.data)
+                        grad = grad.add(p.data, alpha=group["weight_decay"])
 
                 # Update first and second moment running average
-                exp_avg.mul_(beta1).add_(1 - beta1, grad)
+                exp_avg.mul_(beta1).add_(grad, alpha=1 - beta1)
                 grad_residual = grad - exp_avg
-                exp_avg_var.mul_(beta2).addcmul_(
-                    1 - beta2, grad_residual, grad_residual
-                )
+                exp_avg_var.mul_(beta2).addcmul_(grad_residual, grad_residual, value=1 - beta2)
 
                 if amsgrad:
                     max_exp_avg_var = state["max_exp_avg_var"]
-                    # Maintains the maximum of all 2nd moment running avg. till now
+                    # Keep epsilon out of the running variance and maximum state.
                     torch.max(max_exp_avg_var, exp_avg_var, out=max_exp_avg_var)
 
                     # Use the max. for normalizing running avg. of gradient
-                    denom = (
-                        max_exp_avg_var.add_(group["eps"]).sqrt()
-                        / math.sqrt(bias_correction2)
-                    ).add_(group["eps"])
+                    denom = (max_exp_avg_var.sqrt() / math.sqrt(bias_correction2)).add_(group["eps"])
                 else:
                     denom = (
-                        exp_avg_var.add_(group["eps"]).sqrt()
+                        exp_avg_var.sqrt()
                         / math.sqrt(bias_correction2)
                     ).add_(group["eps"])
 
-                if not self.rectify:
+                if not group.get("rectify", self.rectify):
                     # Default update
                     step_size = group["lr"] / bias_correction1
-                    p.data.addcdiv_(-step_size, exp_avg, denom)
+                    p.data.addcdiv_(exp_avg, denom, value=-step_size)
 
                 else:  # Rectified update
                     # calculate rho_t
@@ -219,7 +208,7 @@ class AdaBelief(Optimizer):
                     ] * beta2 ** state["step"] / (1.0 - beta2 ** state["step"])
 
                     if (
-                        state["rho_t"] > 4
+                        state["rho_t"] >= 5
                     ):  # perform Adam style update if variance is small
                         rho_inf, rho_t = state["rho_inf"], state["rho_t"]
                         rt = (
@@ -234,9 +223,9 @@ class AdaBelief(Optimizer):
 
                         step_size = rt * group["lr"] / bias_correction1
 
-                        p.data.addcdiv_(-step_size, exp_avg, denom)
+                        p.data.addcdiv_(exp_avg, denom, value=-step_size)
 
                     else:  # perform SGD style update
-                        p.data.add_(-group["lr"], exp_avg)
+                        p.data.add_(exp_avg, alpha=-group["lr"] / bias_correction1)
 
         return loss
