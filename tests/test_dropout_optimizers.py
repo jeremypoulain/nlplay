@@ -1,7 +1,9 @@
 import copy
 import importlib
+import sys
 import warnings
 
+import numpy as np
 import pytest
 import torch
 from torch import nn
@@ -28,6 +30,7 @@ from nlplay.models.pytorch.optimizer.radam import PlainRAdam, RAdam
 from nlplay.models.pytorch.optimizer.ranger import Ranger
 from nlplay.models.pytorch.optimizer.schedulefree import AdamWScheduleFree
 from nlplay.models.pytorch.trainer import PytorchModelTrainer
+from nlplay.models.sklearn.classifiers.skl_fasttext import _fasttext_pybind
 
 
 def test_embedding_dropout_padding_and_training_flag():
@@ -331,3 +334,105 @@ def test_combined_optimizer_closure_state_and_load_checks():
 def test_invalid_optimizer_hyperparameters_fail_at_construction(build):
     with pytest.raises(ValueError):
         build([nn.Parameter(torch.randn(3))])
+
+
+def test_hashed_fasttext_zero_width_batch_returns_the_bias():
+    model = HashedFastText(20, 3, 8, bias=True, fasttext_init=False).eval()
+    torch.testing.assert_close(
+        model(torch.empty(2, 0, dtype=torch.long)), model.fc1.bias.expand(2, 3)
+    )
+    # The flat-input path is unchanged
+    assert model(torch.tensor([1, 2, 3]), offsets=torch.tensor([0])).shape == (1, 3)
+
+
+def test_fasttext_optimizer_explicit_zero_sparse_lr_is_not_replaced():
+    model = HashedFastText(20, 3, 8, sparse=True, fasttext_init=False)
+    with pytest.raises(ValueError, match="Invalid learning rate"):
+        fasttext_optimizer(model, lr=0.01, total_steps=10, optimizer="adam", sparse_lr=0)
+
+
+def test_fasttext_optimizer_weight_decay_is_dense_only_for_sparse_sgd():
+    model = HashedFastText(20, 3, 8, sparse=True, fasttext_init=False)
+    optimizer, _ = fasttext_optimizer(
+        model, lr=0.01, total_steps=10, optimizer="sgd", weight_decay=0.01
+    )
+    groups = {id(p): g["weight_decay"] for g in optimizer.param_groups for p in g["params"]}
+    assert groups[id(model.embedding.weight)] == 0.0
+    assert groups[id(model.fc1.weight)] == 0.01
+    # The first step adds no dense decay term to the sparse embedding gradient
+    model(torch.tensor([[1, 2], [3, 4]])).sum().backward()
+    optimizer.step()
+
+
+def test_fasttext_optimizer_rejects_sparse_adam_with_dense_parameters():
+    model = HashedFastText(20, 3, 8, sparse=True, fasttext_init=False)
+    with pytest.raises(ValueError, match="SparseAdam only supports sparse"):
+        fasttext_optimizer(model, lr=0.01, total_steps=10, optimizer=torch.optim.SparseAdam)
+    # A model whose only trainable parameter is sparse keeps SparseAdam available
+    class SparseOnly(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.embedding = nn.EmbeddingBag(20, 8, mode="mean", sparse=True)
+
+        def forward(self, x):
+            return self.embedding(x)
+
+    optimizer, _ = fasttext_optimizer(
+        SparseOnly(), lr=0.01, total_steps=10, optimizer=torch.optim.SparseAdam
+    )
+    assert isinstance(optimizer, torch.optim.SparseAdam)
+
+
+def _fake_native_model(loss_name, labels=("a", "b")):
+    input_matrix = np.arange(40, dtype=np.float32).reshape(10, 4) / 100
+    output_matrix = np.arange(8, dtype=np.float32).reshape(2, 4) / 100
+
+    class Args:
+        loss = loss_name
+
+    class Fake:
+        def __init__(self):
+            self.labels = list(labels)
+            self.f = type("F", (), {"getArgs": lambda self: Args()})()
+
+        def get_input_matrix(self):
+            return input_matrix
+
+        def get_output_matrix(self):
+            return output_matrix
+
+        def get_labels(self, include_freq=False):
+            return list(labels), [5, 7]
+
+    return Fake(), input_matrix, output_matrix
+
+
+def test_from_fasttext_derives_the_head_from_the_native_loss():
+    pytest.importorskip("fasttext")  # optional extra (nlplay[fasttext]), loaded through the lazy boundary
+    loss_name = _fasttext_pybind().loss_name
+
+    native, input_matrix, output_matrix = _fake_native_model(loss_name.softmax)
+    model = HashedFastText.from_fasttext(native)
+    assert model.loss_name == "softmax"
+    torch.testing.assert_close(model.fc1.weight, torch.from_numpy(output_matrix))
+    torch.testing.assert_close(model.embedding.weight[:-1], torch.from_numpy(input_matrix))
+    # A conflicting loss keyword is rejected before anything is copied
+    with pytest.raises(ValueError, match="conflicting"):
+        HashedFastText.from_fasttext(native, loss="hs", class_counts=[5, 7])
+
+    native_hs, _, _ = _fake_native_model(loss_name.hs)
+    model = HashedFastText.from_fasttext(native_hs)
+    assert model.loss_name == "hs"
+    with pytest.raises(ValueError, match="class_counts"):
+        HashedFastText.from_fasttext(native_hs, class_counts=[1, 1])
+
+    # ova scores are independent sigmoids: a softmax head would not preserve them
+    native_ova, _, _ = _fake_native_model(loss_name.ova)
+    with pytest.raises(ValueError, match="only native softmax and hs"):
+        HashedFastText.from_fasttext(native_ova)
+
+
+def test_from_fasttext_without_the_extra_names_it(monkeypatch):
+    monkeypatch.setitem(sys.modules, "fasttext", None)
+    with pytest.raises(ImportError, match=r"nlplay\[fasttext\]"):
+        HashedFastText.from_fasttext(object())

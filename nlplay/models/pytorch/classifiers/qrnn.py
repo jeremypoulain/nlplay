@@ -8,7 +8,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 from nlplay.models.pytorch.layers.scan import SCAN_METHODS, masked_affine_scan
-from nlplay.models.pytorch.utils import copy_pretrained_vectors, last_token_state, padding_mask, reset_padding_embedding
+from nlplay.models.pytorch.utils import compact_padding, copy_pretrained_vectors, last_token_state, reset_padding_embedding
 
 
 class QRNNLayer(nn.Module):
@@ -56,10 +56,20 @@ class QRNNLayer(nn.Module):
     def forward(self, x, mask=None):
         """
         :param x: inputs of shape (batch, input_size, seq_len).
-        :param mask: boolean mask of shape (batch, seq_len), True for real tokens. The state passes through
-            the padding unchanged, whatever its side.
+        :param mask: boolean mask of shape (batch, seq_len), True for real tokens. Masked positions are
+            excluded from the convolution (compacted to the end) and the returned states are scattered
+            back to their original positions; the scan state passes through padding unchanged.
         :returns: (h, c) of shape (batch, hidden_size, seq_len), c is None for f pooling.
         """
+        if mask is not None and x.size(2) > 0:
+            # Exclude padding from the convolution: a real token must see the previous real token, not
+            # padding, whatever the padding side. States are put back at their original positions below.
+            order = torch.argsort((~mask).long(), dim=1, stable=True)
+            x = x.gather(2, order.unsqueeze(1).expand(-1, x.size(1), -1))
+            mask = mask.gather(1, order)
+            inverse = torch.argsort(order, dim=1)
+        else:
+            inverse = None
         # Causal padding so that the convolution at step t only sees steps <= t
         x_padded = F.pad(x, (self.kernel_size - 1, 0))
 
@@ -84,12 +94,29 @@ class QRNNLayer(nn.Module):
             b = (1 - f) * z
         c = masked_affine_scan(f, b, mask, method=self.scan)
         if self.pooling == "f":
-            return c.transpose(1, 2), None
+            h = c.transpose(1, 2)
+            return (h.gather(2, inverse.unsqueeze(1).expand_as(h)) if inverse is not None else h), None
         h = self.sigmoid(gates[2]).transpose(1, 2) * c
-        return h.transpose(1, 2), c.transpose(1, 2)
+        h, c = h.transpose(1, 2), c.transpose(1, 2)
+        if inverse is not None:
+            expanded = inverse.unsqueeze(1).expand_as(h)
+            h, c = h.gather(2, expanded), c.gather(2, expanded)
+        return h, c
 
 
 class QRNN(nn.Module):
+    """
+    Stacked QRNN layers over token embeddings, dense connections between layers when dense, then the
+    last real token into a linear head.
+
+    Checkpoint migration: checkpoints saved before the fused gate convolutions hold one convolution
+    per gate (the layer converter above folds them back), and their num_layers counted one extra
+    layer that was never built (the old loop ran num_layers - 1 times, so QRNN(num_layers=3) holds
+    two recurrent layers). Build the model with the old depth minus one, e.g.
+    QRNN(..., num_layers=old_num_layers - 1) with the other saved settings, to load such a checkpoint
+    strictly.
+    """
+
     def __init__(
         self,
         num_classes: int,
@@ -134,7 +161,9 @@ class QRNN(nn.Module):
 
     def forward(self, x):
 
-        mask = padding_mask(x, self.embedding.padding_idx)
+        # Compact interior padding before the first convolution, so a real token sees the previous
+        # real token as its left neighbour (ordinary pre/post padding is unchanged by this)
+        x, mask = compact_padding(x, self.embedding.padding_idx)
         x = self.embedding(x).transpose(1, 2)  # batch_size, channels, timesteps
         for qrnn_layer in self.qrnn_layers:
             residual = x
@@ -143,8 +172,8 @@ class QRNN(nn.Module):
             if self.dense:
                 x = torch.cat([x, residual], dim=1)
 
-        # The convolution is causal and the scan skips the padding, so the last real token never sees it.
-        # Pre padding reaches the convolution as zeros, the same as its own causal padding.
+        # The convolution is causal and the scan skips the (now trailing) padding, so the last real
+        # token never sees padding.
         last_timestep = last_token_state(x.transpose(1, 2), mask)
         out = self.linear(last_timestep)
 

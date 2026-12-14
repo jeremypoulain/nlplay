@@ -56,6 +56,8 @@ class ModernEncoderBlock(nn.Module):
             raise ValueError(f"ffn_type must be one of {tuple(FEED_FORWARD)}, got {ffn_type!r}")
         if attention_type not in ("global", "local"):
             raise ValueError(f"attention_type must be 'global' or 'local', got {attention_type!r}")
+        if attention_type == "local" and local_window is None:
+            raise ValueError("a local block needs a local_window radius (0 attends to the token itself only)")
         self.attention_type = attention_type
         self.norm_attn = nn.RMSNorm(d_model)
         self.attn = ModernMultiHeadAttention(
@@ -113,7 +115,7 @@ class ModernEncoderClassifier(nn.Module):
         :param local_window: sliding window radius of the local layers.
         :param rope_theta: RoPE base of the global layers, ModernBERT's 160000 for its extended context.
         :param local_rope_theta: RoPE base of the local layers, ModernBERT's 10000.
-        :param dropout: on each residual branch and on the pooled vector.
+        :param dropout: on each residual branch (and in the attention), not on the pooled vector.
         :param embedding_dropout: on the embeddings.
         """
         super(ModernEncoderClassifier, self).__init__()

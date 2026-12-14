@@ -16,6 +16,7 @@ import torch
 from torch.torch_version import TorchVersion
 from torch.utils.data import Dataset, DataLoader, Subset
 
+from nlplay.models.pytorch.classifiers.linear_svm import LinearSGD
 from nlplay.models.pytorch.dataset import SparseCSRDataset
 from nlplay.models.pytorch.lr_finder import LRFinder, compute_training_loss, set_learning_rate
 from nlplay.models.pytorch.utils import set_seed, get_gpu_info
@@ -138,7 +139,8 @@ class PytorchModelTrainer(object):
         :param gradient_accumulation_steps: batches whose gradients are summed before each optimizer step, for an
             effective batch of batch_size * gradient_accumulation_steps examples. Clipping and the learning rate
             scheduler act on optimizer steps only: a scheduler built for ceil(batches per epoch / steps) * epochs
-            steps. The last group of an epoch may be shorter, its loss is averaged over its own batches.
+            steps. The last group of an epoch may be shorter, its loss is averaged over its own batches,
+            except for LinearSGD, whose summed loss (and sample count) covers the whole group.
         :param use_mixed_precision: native automatic mixed precision of the training steps and the per-epoch
             evaluations on CUDA: False (float32, the default), True (bfloat16 on GPUs that support it, else
             float16 on GPUs with Tensor Cores, else float32), "bf16" or "fp16". float16 uses a gradient scaler.
@@ -358,6 +360,10 @@ class PytorchModelTrainer(object):
         n_iters = len(self.train_dl)
         logger.info("Number of iterations/epoch : {}".format(n_iters))
         accumulation_steps = self.gradient_accumulation_steps
+        # LinearSGD steps on the summed loss of its samples, accumulated batches keep that contract
+        linear_sgd = isinstance(self.optimizer, LinearSGD) or any(
+            isinstance(opt, LinearSGD) for opt in getattr(self.optimizer, "optimizers", [])
+        )
         if accumulation_steps > 1:
             logger.info("Gradient accumulation over %d batches, %d optimizer steps/epoch",
                          accumulation_steps, math.ceil(n_iters / accumulation_steps))
@@ -409,8 +415,12 @@ class PytorchModelTrainer(object):
                     pending_losses.append(loss.detach().float())
 
                     # Gradient, scaled for float16, of the group's mean loss: each mean-reduced batch loss
-                    # is weighted by its example count over the group's total (equal batches: 1/group size)
-                    weight = len(batch_train_labels) / group_examples if group_examples else 1 / len(group)
+                    # is weighted by its example count over the group's total (equal batches: 1/group size).
+                    # LinearSGD steps on the summed loss of its samples, its batch losses are added unweighted
+                    if linear_sgd:
+                        weight = 1
+                    else:
+                        weight = len(batch_train_labels) / group_examples if group_examples else 1 / len(group)
                     self.grad_scaler.scale(loss * weight if weight != 1 else loss).backward()
 
                     # Report intermediate loss value after a certain amount of batches

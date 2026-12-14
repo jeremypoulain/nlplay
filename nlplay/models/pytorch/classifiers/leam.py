@@ -9,7 +9,7 @@ Source  : https://github.com/guoyinwang/LEAM
 import torch
 import torch.nn as nn
 from torch.nn import functional as F, init
-from nlplay.models.pytorch.utils import copy_pretrained_vectors, warn_unused_device, get_activation_module, padding_mask, reset_padding_embedding
+from nlplay.models.pytorch.utils import copy_pretrained_vectors, warn_unused_device, compact_padding, get_activation_module, reset_padding_embedding
 
 
 class LEAM(nn.Module):
@@ -75,6 +75,10 @@ class LEAM(nn.Module):
 
     def forward(self, x):
 
+        # Compact interior padding to the end first, so the attention convolution of a real token
+        # sees the previous real tokens rather than padding (trailing padding is unchanged)
+        x, mask = compact_padding(x, self.embedding.padding_idx)
+
         # w_emb : Token Embedding
         # cls_emb : class/label Embedding
         w_emb = self.embedding(x)
@@ -90,7 +94,7 @@ class LEAM(nn.Module):
         g = F.relu(self.conv(g))
         beta = torch.max(g, 1)[0].unsqueeze(2)
         # Softmax over the real tokens only, fully padded sequences get a zero attention
-        mask = padding_mask(x, self.padding_idx).unsqueeze(2)
+        mask = mask.unsqueeze(2)
         beta = F.softmax(beta.masked_fill(~mask, float("-inf")), 1).nan_to_num(0.0)
 
         # z : weighted averaging of word embeddings through the proposed label attentive score

@@ -3,7 +3,7 @@ import torch
 
 from nlplay.models.pytorch.layers.scan import masked_affine_scan
 
-devices = ["cpu"] + (["cuda"] if torch.cuda.is_available() else [])
+devices = ["cpu"] + ([pytest.param("cuda", marks=pytest.mark.gpu)] if torch.cuda.is_available() else [])
 
 
 def naive_scan(a, b, h0=None):
@@ -110,6 +110,18 @@ def test_nonnegative_log_scan_matches_sequential(device, reverse):
     expected.backward(grad)
     for x, y, name in zip(inputs, ref, "a b h0".split()):
         torch.testing.assert_close(x.grad, y.grad, msg=lambda m: f"{name}: {m}")
+
+
+def test_nonnegative_scan_keeps_a_signed_initial_state():
+    # nonnegative promises b >= 0, not h0: a negative h0 must decay instead of being dropped
+    a = torch.full((1, 3, 1), 0.5)
+    b = torch.zeros(1, 3, 1)
+    h0 = torch.tensor([[-1.0]])
+    h = masked_affine_scan(a, b, h0=h0, method="log", nonnegative=True)
+    torch.testing.assert_close(h.flatten(), torch.tensor([-0.5, -0.25, -0.125]))
+    torch.testing.assert_close(
+        h, masked_affine_scan(a, b, h0=h0, method="sequential", nonnegative=True)
+    )
 
 
 def test_log_scan_float32_long_sequence():

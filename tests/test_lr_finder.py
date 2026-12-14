@@ -10,6 +10,8 @@ from torch import nn
 from torch.utils.data import DataLoader, TensorDataset
 
 from nlplay.models.pytorch.classifiers.fasttext_hashed import HashedFastText, fasttext_optimizer
+from nlplay.models.pytorch.classifiers.linear_svm import LinearSGD, LinearSVM
+from nlplay.models.pytorch.losses import OneVsRestLoss
 from nlplay.models.pytorch.lr_finder import LRFinder, set_learning_rate
 from nlplay.models.pytorch.optimizer.combined import CombinedOptimizer, CombinedScheduler
 from nlplay.models.pytorch.optimizer.schedules import cosine_decay
@@ -102,6 +104,20 @@ def test_combined_optimizer_and_training_loss_hook():
     finder.range_test(make_loader(), start_lr=1e-5, end_lr=1, num_iter=20)
     assert len(finder.history["lr"]) > 0
     assert [g["lr"] for g in opt.param_groups] == pytest.approx([1e-2, 1e-2])
+
+
+def test_lr_finder_rejects_the_optimal_linear_sgd_schedule():
+    # The optimal schedule ignores the param-group lr the finder sweeps, so the sweep would be meaningless
+    model = LinearSVM(4, 2)
+    optimizer = LinearSGD(model, learning_rate="optimal")
+    finder = LRFinder(model, optimizer, OneVsRestLoss("hinge", reduction="sum"))
+    loader = DataLoader(TensorDataset(torch.randn(16, 4), torch.randint(0, 2, (16,))), batch_size=4)
+    with pytest.raises(ValueError, match="optimal"):
+        finder.range_test(loader, num_iter=5)
+    # A schedule driven by the param-group lr stays available
+    constant = LinearSGD(LinearSVM(4, 2), learning_rate="constant", eta0=0.01)
+    finder = LRFinder(constant.model, constant, OneVsRestLoss("hinge", reduction="sum"))
+    finder.range_test(loader, start_lr=1e-3, end_lr=1e-1, num_iter=5)
 
 
 def test_gradient_accumulation_averages_the_loss():

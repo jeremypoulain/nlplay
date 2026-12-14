@@ -37,6 +37,16 @@ def test_focal_loss_matches_its_formula(reduction):
     torch.testing.assert_close(FocalLoss(gamma=2, reduction=reduction)(x, y), expected)
 
 
+def test_focal_loss_fractional_gamma_at_a_saturated_probability():
+    # pt rounds to 1 in float32: the loss is 0 and the gradient must be finite (0), not NaN
+    x = torch.tensor([[100.0, -100.0]], requires_grad=True)
+    loss = FocalLoss(gamma=0.5)(x, torch.tensor([0]))
+    assert loss.item() == 0.0
+    loss.backward()
+    assert torch.isfinite(x.grad).all()
+    torch.testing.assert_close(x.grad, torch.zeros_like(x))
+
+
 def test_focal_loss_flattens_spatial_dimensions():
     x, y = torch.randn(2, 3, 5), torch.randint(0, 3, (2, 5))
     flat = FocalLoss(gamma=1)(x.movedim(1, -1).reshape(-1, 3), y.reshape(-1))

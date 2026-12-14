@@ -82,7 +82,8 @@ class EttinClassifier(nn.Module):
         :param dropout: on the pooled vector before the head.
         :param train_encoder: fine-tune the encoder end to end instead of reading it frozen under no_grad.
         :param encoder: an already loaded encoder module, loaded from model_name when None; a test seam
-            that also lets one loaded encoder serve several heads.
+            that also lets one loaded encoder serve several heads, which must all share the same
+            train_encoder policy (separate encoder instances are required otherwise).
         :param tokenizer: the encoder's tokenizer, kept for its pad_token_id.
         :param padding_idx: mask padding token, the tokenizer's pad_token_id if given, else the one of the
             encoder config, else 0.
@@ -110,8 +111,21 @@ class EttinClassifier(nn.Module):
 
         self.dropout = nn.Dropout(p=dropout)
         self.linear = nn.Linear(hidden_size * (2 if pooling == "mean_max" else 1), num_classes)
+        # A shared encoder keeps the training policy of its first head: another head with a different
+        # policy would silently freeze (or unfreeze) the encoder of the first
+        shared_policy = getattr(self.encoder, "_nlplay_train_encoder", None)
+        if shared_policy is not None and bool(shared_policy) != self.train_encoder:
+            raise ValueError(
+                "this encoder is already shared by an EttinClassifier with "
+                f"train_encoder={bool(shared_policy)}, pass a separate encoder instance for "
+                f"train_encoder={self.train_encoder}"
+            )
+        self.encoder._nlplay_train_encoder = self.train_encoder
         for parameter in self.encoder.parameters():
             parameter.requires_grad_(self.train_encoder)
+        if not self.train_encoder:
+            # Frozen from construction, so the first forward does not apply encoder dropout either
+            self.encoder.eval()
 
     def train(self, mode: bool = True):
         super().train(mode)

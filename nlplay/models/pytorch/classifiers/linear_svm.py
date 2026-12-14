@@ -56,7 +56,7 @@ class LinearSVM(nn.Module):
         self.bias = nn.Parameter(torch.zeros(columns)) if fit_intercept else None
         # The weights are scale * weight, the L2 decay only changes scale
         self.register_buffer("scale", torch.ones(columns))
-        # Number of samples of the last training batch, the learning rate schedules count samples
+        # Samples forwarded since the last optimizer step, the learning rate schedules count samples
         self.last_batch_size = 0
 
     @property
@@ -71,7 +71,8 @@ class LinearSVM(nn.Module):
         :returns: raw scores of shape (batch, 1) for 2 classes, (batch, num_classes) otherwise.
         """
         if self.training:
-            self.last_batch_size = x.size(0)
+            # Accumulate: gradient accumulation forwards several batches before one step
+            self.last_batch_size += x.size(0)
         if x.layout == torch.sparse_csr:
             # A weighted sum of the weight rows of each sample, whose gradient only holds these rows
             scores = F.embedding_bag(x.col_indices(), self.weight, x.crow_indices(), mode="sum", sparse=True,
@@ -307,8 +308,18 @@ class LinearSGD(torch.optim.Optimizer):
         standard = [state.pop("standard_weight"), state.pop("standard_scale"), state.pop("standard_bias", None)]
         self._averaged = False
         if model.weight._version != self._averaged_version:
-            # The weights were replaced since eval (e.g. the best checkpoint), keep them rather than the stale ones
+            # The weights were replaced since eval (e.g. the best checkpoint), keep them rather than the stale
+            # ones, and restart the averaging and sample history built from the replaced weights
             state.pop("min_scale", None)
+            if "average_weight" in state:
+                state["average_weight"].zero_()
+            if "average_bias" in state:
+                state["average_bias"].zero_()
+            if "u" in state:
+                state["u"].zero_()
+            if "q" in state:
+                state["q"].zero_()
+            state["t"] = 1.0
             return
         model.weight.copy_(standard[0])
         model.scale.copy_(standard[1])

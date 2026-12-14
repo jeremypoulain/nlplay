@@ -264,6 +264,33 @@ def test_invalid_arguments():
         LinearSVM(10, 2, probability="hinge")
 
 
+def test_average_is_invalidated_after_a_model_only_restore():
+    # Restoring different weights while the average is swapped in, without the optimizer state:
+    # the next eval must keep the restored weights instead of swapping the old average back in
+    X, y = make_data(3, n_samples=100)
+    model, optimizer = train_torch(X, y, 3, 2, "hinge", batch_size=8, alpha=1e-3, average=True)
+    restored = {k: v.clone() * 2 for k, v in model.state_dict().items()}
+    model.load_state_dict(restored)
+    optimizer.train()
+    torch.testing.assert_close(model.state_dict()["weight"], restored["weight"])
+    optimizer.eval()
+    torch.testing.assert_close(model.state_dict()["weight"], restored["weight"])
+    torch.testing.assert_close(model.state_dict()["bias"], restored["bias"])
+
+
+def test_accumulated_batches_count_all_their_samples():
+    # Two forwards of 32 and 8 samples before one step advance the sample counter by 40
+    model = LinearSVM(3, 3)
+    optimizer = LinearSGD(model, alpha=1e-2)
+    criterion = OneVsRestLoss("hinge", reduction="sum")
+    model.train()
+    optimizer.zero_grad()
+    criterion(model(torch.randn(32, 3)), torch.zeros(32, dtype=torch.long)).backward()
+    criterion(model(torch.randn(8, 3)), torch.zeros(8, dtype=torch.long)).backward()
+    optimizer.step()
+    assert optimizer.state[model.weight]["t"] == 41.0
+
+
 def test_step_requires_a_new_training_forward():
     model = LinearSVM(2, 2, fit_intercept=False)
     optimizer = LinearSGD(model, alpha=1e-3, average=True)

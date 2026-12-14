@@ -92,6 +92,32 @@ def test_a_saturated_update_keeps_the_history_gradient(scan):
     torch.testing.assert_close(x.grad[0, 0, 0], expected, rtol=1e-4, atol=0)
 
 
+def test_float16_small_updates_accumulate_instead_of_rounding_to_zero():
+    # Projections [-12, -6]: sigmoid(-12) * g(-6) is about 1.5e-8 per step, which rounds to 0
+    # in float16 before accumulation; over 512 steps the state is about 7.75e-6
+    layer = MinGRULayer(1, 1).half().eval()
+    with torch.no_grad():
+        layer.linear.weight.copy_(torch.tensor([[0.0], [1.0]], dtype=torch.float16))
+        layer.linear.bias.copy_(torch.tensor([-12.0, -6.0], dtype=torch.float16))
+    x = torch.zeros(1, 512, 1, dtype=torch.float16)
+    with torch.no_grad():
+        out = layer(x)
+        assert out.dtype == torch.float16 and out[0, -1].item() > 0
+        h = None
+        for t in range(512):
+            h = layer.step(x[:, t], h)
+    assert h.dtype == torch.float32
+    # Recompute the float64 recurrence: h = sigmoid(-k) * h + sigmoid(k) * g(-6), k = -12
+    k = -12.0
+    per_step = torch.sigmoid(torch.tensor(k, dtype=torch.float64)) * torch.sigmoid(
+        torch.tensor(-6.0, dtype=torch.float64)
+    )
+    keep = torch.sigmoid(torch.tensor(-k, dtype=torch.float64))
+    expected = per_step * (1 - keep**512) / (1 - keep)
+    torch.testing.assert_close(h.double(), expected.reshape(1, 1), rtol=1e-4, atol=1e-9)
+    assert out[0, -1].item() == pytest.approx(h.item(), rel=0.05)
+
+
 def test_step_matches_the_parallel_scan():
     torch.manual_seed(0)
     layer = MinGRULayer(6, 5).double()

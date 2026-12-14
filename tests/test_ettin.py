@@ -70,6 +70,28 @@ def test_cls_pooling_reads_only_the_first_token():
         torch.testing.assert_close(model(x), model(changed))
 
 
+def test_frozen_encoder_is_in_eval_from_construction():
+    # Before any train() call, so the very first forward cannot apply encoder dropout
+    encoder = FakeEncoder()
+    assert encoder.training
+    EttinClassifier(3, dropout=0.0, encoder=encoder, padding_idx=0)
+    assert not encoder.training
+
+
+def test_shared_encoder_heads_must_share_the_training_policy():
+    encoder = FakeEncoder()
+    EttinClassifier(3, dropout=0.0, train_encoder=True, encoder=encoder, padding_idx=0)
+    with pytest.raises(ValueError, match="separate encoder"):
+        EttinClassifier(3, dropout=0.0, train_encoder=False, encoder=encoder, padding_idx=0)
+    # Compatible heads keep sharing one encoder
+    frozen = FakeEncoder()
+    EttinClassifier(3, dropout=0.0, encoder=frozen, padding_idx=0)
+    EttinClassifier(2, dropout=0.0, encoder=frozen, padding_idx=0)
+    fine_tuned = FakeEncoder()
+    EttinClassifier(3, dropout=0.0, train_encoder=True, encoder=fine_tuned, padding_idx=0)
+    EttinClassifier(2, dropout=0.0, train_encoder=True, encoder=fine_tuned, padding_idx=0)
+
+
 def test_frozen_by_default_and_stays_in_eval():
     model, encoder = make_classifier()
     assert all(not p.requires_grad for p in encoder.parameters())

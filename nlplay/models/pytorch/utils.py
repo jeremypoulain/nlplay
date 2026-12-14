@@ -20,7 +20,16 @@ def label_classes(labels):
     classes = np.unique(labels)
     if not len(classes):
         raise ValueError("The training split must contain at least one label")
-    return np.asarray(classes.tolist()) if classes.dtype.kind == "O" else classes
+    if classes.dtype.kind != "O":
+        return classes
+    values = classes.tolist()
+    converted = np.asarray(values)
+    # Keep the object dtype unless the conversion preserves every value and its identity: converting
+    # e.g. Python ints beyond int64 to float64 would collapse distinct classes into one
+    if converted.dtype.kind == "O" or len(converted) != len(values) or converted.tolist() != values \
+            or np.unique(converted).size != len(values):
+        return classes
+    return converted
 
 
 def encode_labels(labels, classes):
@@ -219,6 +228,8 @@ def masked_max(x: torch.Tensor, mask: torch.Tensor) -> torch.Tensor:
     :param mask: boolean mask of shape (batch, seq_len), True for real tokens.
     :returns: pooled features of shape (batch, dim), zeros for fully padded sequences.
     """
+    if x.size(1) == 0:
+        return torch.zeros(x.size(0), x.size(2), dtype=x.dtype, device=x.device)
     pooled = x.masked_fill(~mask.unsqueeze(2), float("-inf")).max(dim=1).values
     return pooled.masked_fill(~mask.any(dim=1, keepdim=True), 0.0)
 
@@ -230,6 +241,8 @@ def last_token_state(x: torch.Tensor, mask: torch.Tensor) -> torch.Tensor:
     :param mask: boolean mask of shape (batch, seq_len), True for real tokens.
     :returns: features of shape (batch, dim), zeros for fully padded sequences.
     """
+    if x.size(1) == 0:
+        return torch.zeros(x.size(0), x.size(2), dtype=x.dtype, device=x.device)
     seq_len = mask.size(1)
     last = seq_len - 1 - mask.flip(1).long().argmax(dim=1)
     out = x[torch.arange(x.size(0), device=x.device), last]

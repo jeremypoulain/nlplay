@@ -50,7 +50,10 @@ def masked_affine_scan(
     if method == "sequential":
         h = _sequential_scan(a, b)
     else:
-        h = _LogScan.apply(a, b, nonnegative)
+        # Folding a negative h0 into b can make it negative, which the one-stream path would drop:
+        # run the signed pair of streams then (a nonnegative h0 keeps the optimization)
+        signed = nonnegative and h0 is not None and bool((h0 < 0).any())
+        h = _LogScan.apply(a, b, nonnegative and not signed)
     return h.flip(1) if reverse else h
 
 

@@ -21,6 +21,7 @@ import numpy as np
 import torch
 from tqdm.autonotebook import tqdm
 
+from nlplay.models.pytorch.classifiers.linear_svm import LinearSGD
 from nlplay.models.pytorch.utils import move_to_device
 from nlplay.utils.plotting import INK, INK_SECONDARY, SURFACE, plot_axes, reference_line
 
@@ -36,6 +37,10 @@ class LRFinderResult:
     suggested_lr: float | None = None
     method: str = "min_div_10"
     diverged: bool = False
+
+
+def _linear_sgd_optimizers(optimizer):
+    return [opt for opt in getattr(optimizer, "optimizers", [optimizer]) if isinstance(opt, LinearSGD)]
 
 
 def _call_model(model, inputs):
@@ -281,6 +286,13 @@ class LRFinder(object):
             raise ValueError("start_lr must be positive and lower than end_lr")
         if not 0 <= smooth_f < 1:
             raise ValueError("smooth_f is outside the range [0, 1[")
+        # The "optimal" schedule computes its rate from alpha and the sample count, the tested rates would
+        # be written to the param groups but never used, so any suggestion would be meaningless
+        if any(opt.learning_rate == "optimal" for opt in _linear_sgd_optimizers(self.optimizer)):
+            raise ValueError(
+                "the LR finder needs a LinearSGD schedule driven by the param-group lr "
+                "('invscaling' or 'constant'), not 'optimal'"
+            )
         if step_mode == "exp":
             lrs = np.geomspace(start_lr, end_lr, num_iter)
         elif step_mode == "linear":
@@ -416,7 +428,9 @@ class LRFinder(object):
         for _ in range(accumulation_steps):
             inputs, labels = self._move_to_device(*next(iter_wrapper))
             with self._autocast_context(use_amp, amp_dtype, device_type):
-                loss = compute_training_loss(self.model, self.criterion, inputs, labels) / accumulation_steps
+                batch_loss = compute_training_loss(self.model, self.criterion, inputs, labels)
+                # LinearSGD steps on the summed loss of its samples, keep that contract when accumulating
+                loss = batch_loss if _linear_sgd_optimizers(self.optimizer) else batch_loss / accumulation_steps
             self._scaler.scale(loss).backward()
             total_loss += loss.item()
         # A CombinedOptimizer is stepped optimizer by optimizer, the scaler only knows torch optimizers

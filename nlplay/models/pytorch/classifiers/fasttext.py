@@ -61,6 +61,19 @@ class PytorchFastText(nn.Module):
 
     def forward(self, x):
         # global average pooling over real tokens, fully padded rows give a zero vector
-        x_embedding = self.embedding(x)
+        if x.dim() == 2 and x.size(1) == 0:
+            # A zero-width batch cannot go through EmbeddingBag, treat it as one padded column
+            if self.embedding.padding_idx is None:
+                x_embedding = torch.zeros(
+                    x.size(0), self.embedding.embedding_dim,
+                    dtype=self.embedding.weight.dtype, device=self.embedding.weight.device,
+                )
+            else:
+                padded = torch.full(
+                    (x.size(0), 1), self.embedding.padding_idx, dtype=x.dtype, device=x.device
+                )
+                x_embedding = self.embedding(padded)
+        else:
+            x_embedding = self.embedding(x)
         x_embedding = F.dropout(x_embedding, self.drop_out, training=self.training)
         return self.fc1(x_embedding)

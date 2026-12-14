@@ -16,6 +16,17 @@ def g(x: torch.Tensor) -> torch.Tensor:
     return torch.where(x >= 0, x + 0.5, torch.sigmoid(x))
 
 
+def _recurrence_coefficients(projection):
+    # Promote before forming the update so small sigmoid(k) * g(h_tilde) products do not round to
+    # zero in float16/bfloat16 before they can accumulate (as in MinLSTMLayer)
+    if projection.dtype in (torch.float16, torch.bfloat16):
+        projection = projection.float()
+    k, h_tilde = projection.chunk(2, dim=-1)
+    # 1 - z as sigmoid(-k): 1 - sigmoid(k) cancels to 0 in float32 from k of about 17, which loses
+    # the decay and its gradient
+    return torch.sigmoid(-k), torch.sigmoid(k) * g(h_tilde)
+
+
 class MinGRULayer(nn.Module):
     """
     h_t = (1 - z_t) * h_{t-1} + z_t * g(W_h x_t), with z_t = sigmoid(W_z x_t). The gates do not depend on
@@ -47,13 +58,11 @@ class MinGRULayer(nn.Module):
         directions = self.linear(x).chunk(2 if self.bidirectional else 1, dim=2)
         out = []
         for reverse, projection in zip((False, True), directions):
-            k, h_tilde = projection.chunk(2, dim=2)
-            # 1 - z as sigmoid(-k): 1 - sigmoid(k) cancels to 0 in float32 from k of about 17, which loses
-            # the decay and its gradient
-            decay = torch.sigmoid(-k)
-            # z * g(h_tilde) > 0, so the scan runs its single stream path
-            out.append(masked_affine_scan(decay, torch.sigmoid(k) * g(h_tilde), mask, reverse=reverse,
-                                          method=self.scan, nonnegative=True))
+            decay, update = _recurrence_coefficients(projection)
+            # update > 0, so the scan runs its single stream path over the promoted coefficients
+            states = masked_affine_scan(decay, update, mask, reverse=reverse,
+                                        method=self.scan, nonnegative=True) if x.size(1) else update
+            out.append(states.to(projection.dtype))
         return torch.cat(out, dim=2)
 
     def step(self, x_t, h_prev=None):
@@ -61,15 +70,15 @@ class MinGRULayer(nn.Module):
         One step of the forward direction, for streaming inference.
         :param x_t: input of shape (batch, input_size).
         :param h_prev: previous state of shape (batch, hidden_size), zeros if None.
-        :returns: state of shape (batch, hidden_size).
+        :returns: state of shape (batch, hidden_size), kept in float32 for float16 or bfloat16
+            projections so small updates can accumulate across calls.
         """
         if self.bidirectional:
             raise RuntimeError("step runs the forward direction only, the layer is bidirectional")
-        k, h_tilde = self.linear(x_t).chunk(2, dim=1)
-        h_t = torch.sigmoid(k) * g(h_tilde)
+        decay, h_t = _recurrence_coefficients(self.linear(x_t))
         if h_prev is None:
             return h_t
-        return torch.sigmoid(-k) * h_prev + h_t
+        return decay * h_prev + h_t
 
 
 class MinGRUClassifier(nn.Module):

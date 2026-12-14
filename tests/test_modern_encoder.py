@@ -146,6 +146,14 @@ def test_alternating_pattern_and_thetas():
     assert all(b.attention_type == "global" for b in global_model.blocks)
 
 
+def test_local_block_requires_a_window_radius():
+    with pytest.raises(ValueError, match="local_window"):
+        ModernEncoderBlock(8, 2, attention_type="local")
+    # 0 is a valid radius (attend to itself only), a global block ignores the radius
+    assert ModernEncoderBlock(8, 2, attention_type="local", local_window=0).attn.local_window == 0
+    assert ModernEncoderBlock(8, 2, attention_type="global").attn.local_window is None
+
+
 def test_classifier_invalid_arguments():
     with pytest.raises(ValueError):
         ModernEncoderClassifier(3, 50, 16, attention_pattern="causal")
