@@ -46,8 +46,9 @@ __forceinline__ __device__ acc_t calc_grad_activation(int type, acc_t x)
 //  backwards.
 //  k: the number of sub-matrices in grouped multiplication; u is [len, batch, bidir*d, k]
 //  skip_type: 0 = no skip term, 1 = skip term from x (k = 3), 2 = skip term from u[..., 3] (k = 4)
-//  c receives the cell state of every step, which backward needs; it is null for inference, where only the final
-//  state (c_final, [batch, bidir*d]) is written.
+//  c receives the cell state of every step, which backward needs, in the accumulation type (float for float16 /
+//  bfloat16 weights) so backward recomputes the gates from the exact state the forward pass used; it is null for
+//  inference, where only the final state (c_final, [batch, bidir*d]) is written.
 //  u_t is the dtype of u (and of grad_u in backward), scalar_t the dtype of every other tensor: under autocast u comes
 //  out of the matrix products in float16 or bfloat16 and is read as is, while the recurrence runs in float32.
 //  Every element of h (backward: grad_u, grad_x and the custom grad_wc) is written, pad steps included, so the
@@ -55,7 +56,7 @@ __forceinline__ __device__ acc_t calc_grad_activation(int type, acc_t x)
 template <typename scalar_t, typename u_t>
 __global__ void sru_cuda_forward_kernel(
                         scalar_t* __restrict__ h,
-                        scalar_t* __restrict__ c,
+                        acc_type<scalar_t>* __restrict__ c,
                         scalar_t* __restrict__ c_final,
                         const u_t* __restrict__ u,
                         const scalar_t* __restrict__ x,
@@ -100,7 +101,7 @@ __global__ void sru_cuda_forward_kernel(
     const scalar_t* xp = (skip_type == 1) ? (x + first*ncols + col) : nullptr;
     const scalar_t* vp = is_custom ? (weight_c + first*ncols*2 + int64_t(col)*2) : nullptr;
     const unsigned char* pad_p = (mask_pad == nullptr) ? nullptr : (mask_pad + first*batch + col/width);
-    scalar_t* cp = (c == nullptr) ? nullptr : (c + first*ncols + col);
+    acc_type<scalar_t>* cp = (c == nullptr) ? nullptr : (c + first*ncols + col);
     scalar_t* hp = h + first*ncols + col;
 
     for (int cnt = 0; cnt < len; ++cnt)
@@ -149,7 +150,7 @@ __global__ void sru_cuda_backward_kernel(
                         const scalar_t* __restrict__ init,
                         const scalar_t* __restrict__ mask_c,
                         const unsigned char* __restrict__ mask_pad,
-                        const scalar_t* __restrict__ c,
+                        const acc_type<scalar_t>* __restrict__ c,
                         const scalar_t* __restrict__ grad_h,
                         const scalar_t* __restrict__ grad_last,
                         const int len,
@@ -191,7 +192,7 @@ __global__ void sru_cuda_backward_kernel(
     const scalar_t* xp = (skip_type == 1) ? (x + first*ncols + col) : nullptr;
     const scalar_t* vp = is_custom ? (weight_c + first*ncols*2 + int64_t(col)*2) : nullptr;
     scalar_t* gvp = is_custom ? (grad_wc + first*ncols*2 + int64_t(col)*2) : nullptr;
-    const scalar_t* cp = c + first*ncols + col;
+    const acc_type<scalar_t>* cp = c + first*ncols + col;
     const scalar_t* ghp = grad_h + first*ncols + col;
     const unsigned char* pad_p = (mask_pad == nullptr) ? nullptr : (mask_pad + first*batch + col/width);
     u_t* gup = grad_u + first*ncols_u + int64_t(col)*k;
@@ -318,6 +319,17 @@ void check_dtypes(const torch::Tensor & weight_c, std::initializer_list<const to
     }
 }
 
+// The per-step cell state c is the exception: it is stored in the accumulation type (float for float16 /
+// bfloat16 weights, the weight dtype otherwise), as the forward kernel writes it unrounded.
+void check_c_dtype(const torch::Tensor & weight_c, const torch::Tensor & c) {
+    if (c.numel() == 0) return;
+    const auto expected = (weight_c.scalar_type() == at::kHalf || weight_c.scalar_type() == at::kBFloat16)
+                              ? at::kFloat
+                              : weight_c.scalar_type();
+    TORCH_CHECK(c.scalar_type() == expected,
+                "SRU CUDA kernel: expected c in the accumulation dtype ", expected, ", got ", c.scalar_type());
+}
+
 dim3 num_blocks(const int64_t batch_size, const int64_t hidden_size, const int64_t bidir) {
     const int64_t total = batch_size * hidden_size * bidir;
     TORCH_CHECK(total <= std::numeric_limits<int>::max(), "SRU CUDA kernel: batch_size * output size is too large");
@@ -347,14 +359,15 @@ void launch_forward(
 
     const c10::cuda::CUDAGuard device_guard(U.device());
     const dim3 blocks = num_blocks(batch_size, hidden_size, bidir);
-    check_dtypes(weight_c, {&h, &c, &c_final, &x, &bias, &c_init, &mask_c});
+    check_dtypes(weight_c, {&h, &c_final, &x, &bias, &c_init, &mask_c});
+    check_c_dtype(weight_c, c);
 
     dispatch_dtypes(U, weight_c, [&](auto scalar_tag, auto u_tag) {
         using scalar_t = typename decltype(scalar_tag)::type;
         using u_t = typename decltype(u_tag)::type;
         sru_cuda_forward_kernel<scalar_t, u_t><<<blocks, kThreads, 0, at::cuda::getCurrentCUDAStream()>>>(
             h.data_ptr<scalar_t>(),
-            c.numel() ? c.data_ptr<scalar_t>() : nullptr,
+            c.numel() ? c.data_ptr<acc_type<scalar_t>>() : nullptr,
             c_final.data_ptr<scalar_t>(),
             U.data_ptr<u_t>(),
             x.numel() ? x.data_ptr<scalar_t>() : nullptr,
@@ -403,8 +416,9 @@ void launch_backward(
     const c10::cuda::CUDAGuard device_guard(U.device());
     const dim3 blocks = num_blocks(batch_size, hidden_size, bidir);
     TORCH_CHECK(grad_u.scalar_type() == U.scalar_type(), "SRU CUDA kernel: grad_u must have the dtype of U");
-    check_dtypes(weight_c, {&grad_x, &grad_wc, &grad_bias, &grad_init, &x, &bias, &c_init, &mask_c, &c, &grad_h,
+    check_dtypes(weight_c, {&grad_x, &grad_wc, &grad_bias, &grad_init, &x, &bias, &c_init, &mask_c, &grad_h,
                             &grad_last});
+    check_c_dtype(weight_c, c);
 
     dispatch_dtypes(U, weight_c, [&](auto scalar_tag, auto u_tag) {
         using scalar_t = typename decltype(scalar_tag)::type;
@@ -422,7 +436,7 @@ void launch_backward(
             c_init.data_ptr<scalar_t>(),
             mask_c.numel() ? mask_c.data_ptr<scalar_t>() : nullptr,
             mask_pad.numel() ? mask_pad.data_ptr<unsigned char>() : nullptr,
-            c.data_ptr<scalar_t>(),
+            c.data_ptr<acc_type<scalar_t>>(),
             grad_h.data_ptr<scalar_t>(),
             grad_last.data_ptr<scalar_t>(),
             length,

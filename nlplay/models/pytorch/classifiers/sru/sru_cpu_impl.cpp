@@ -185,8 +185,11 @@ std::vector<at::Tensor> sru_cpu_forward(
         TORCH_CHECK(t->is_contiguous(), "SRU CPU kernel expects contiguous tensors");
         TORCH_CHECK(t->scalar_type() == U.scalar_type(), "SRU CPU kernel expects tensors of a single dtype");
     }
-    TORCH_CHECK(mask_pad.numel() == 0 || (mask_pad.is_contiguous() && mask_pad.scalar_type() == at::kBool),
-                "mask_pad must be a contiguous bool tensor");
+    TORCH_CHECK(mask_pad.numel() == 0 ||
+                (mask_pad.is_contiguous() && mask_pad.scalar_type() == at::kBool &&
+                 mask_pad.dim() == 2 && mask_pad.size(0) == length && mask_pad.size(1) == batch_size),
+                "mask_pad must be a contiguous bool tensor of shape (length, batch_size), got shape ",
+                mask_pad.sizes());
 
     const int64_t width = hidden_size * bidir;
     auto h = at::empty({length, batch_size, width}, U.options());

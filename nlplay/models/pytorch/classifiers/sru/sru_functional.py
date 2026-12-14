@@ -53,8 +53,9 @@ def _lazy_load_cuda_kernel():
     return SRU_GPU_kernel
 
 
-# Why the CUDA kernel is not used in this process, once it failed to build: the build is not retried
-_cuda_kernel_error = None
+# Why the CUDA kernel is not used in this process, once it failed to build: the build is not retried. Only the
+# message is kept, never the exception itself: its traceback would retain the calling frame and its tensors.
+_cuda_kernel_error_message = None
 
 
 def _cuda_kernel_or_fallback():
@@ -63,18 +64,18 @@ def _cuda_kernel_or_fallback():
     NLPLAY_SRU_PYTHON=1 forces it, or when the kernel could not be built (no nvcc, CUDA toolkit or ninja). That
     loop gives the same results but is much slower (one small kernel launch per operation and time step).
     """
-    global _cuda_kernel_error
+    global _cuda_kernel_error_message
     if os.environ.get("NLPLAY_SRU_PYTHON", "").lower() in ("1", "true", "yes"):
         return None
-    if _cuda_kernel_error is not None:
+    if _cuda_kernel_error_message is not None:
         return None
     try:
         return _lazy_load_cuda_kernel()
     except RuntimeError as error:
-        _cuda_kernel_error = error
+        _cuda_kernel_error_message = str(error)
         logger.warning(
             "%s\nSRU falls back to its pure-PyTorch recurrence on the GPU: same results, much slower.",
-            error,
+            _cuda_kernel_error_message,
         )
         return None
 
@@ -123,6 +124,13 @@ class SRU_Compute_CPU():
 
         is_custom = len(weight_c.size()) > 1
 
+        if mask_pad is not None and x.dim() == 2 and mask_pad.dim() == 1:
+            mask_pad = mask_pad.view(1, -1)  # a single step may give its mask as (batch,)
+        if mask_pad is not None and mask_pad.size() != torch.Size((length, batch)):
+            raise ValueError(
+                f"mask_pad must have shape ({length}, {batch}), got {tuple(mask_pad.size())}"
+            )
+
         # The C++ kernel reads host memory: on another device only the pure-PyTorch loop below runs
         sru_cpu_impl = _lazy_load_cpu_kernel() if u.device.type == "cpu" else None
         if u.device.type != "cpu":
@@ -130,8 +138,9 @@ class SRU_Compute_CPU():
         elif sru_cpu_impl is not None and sru_cpu_impl is not False:
             if u.dtype not in (torch.float32, torch.float64):
                 pass  # the C++ kernel only handles float and double
-            elif not torch.is_grad_enabled():
-                assert mask_c is None
+            elif not torch.is_grad_enabled() and mask_c is None:
+                # The C++ kernel takes no cell-dropout mask: with mask_c (a training-mode cell, even under
+                # no_grad) the Python loop below runs instead, as it does with gradients enabled.
                 cpu_forward = sru_cpu_impl.cpu_bi_forward if bidirectional else \
                               sru_cpu_impl.cpu_forward
                 mask_pad_ = torch.BoolTensor() if mask_pad is None else mask_pad.to(torch.bool).contiguous()
@@ -154,17 +163,25 @@ class SRU_Compute_CPU():
                 # A single step (2-D input) gives a 2-D h, as the Python path below does; the kernel
                 # always returns the length axis, which an explicitly 3-D one-step input keeps
                 return (h[0] if x.dim() == 2 else h), c
-            else:
+            elif torch.is_grad_enabled():
                 warnings.warn("Running SRU on CPU with grad_enabled=True. Are you sure?")
+            # otherwise mask_c is set under no_grad: the Python loop below applies the dropout mask
         else:
             warnings.warn("C++ kernel for SRU CPU inference was not loaded. "
                           "Use Python version instead.")
 
-        mask_pad_ = mask_pad.view(length, batch, 1).float() if mask_pad is not None else mask_pad
+        mask_pad_ = mask_pad.view(length, batch, 1).bool() if mask_pad is not None else None
         u = u.contiguous().view(length, batch, bidir, d, k)
+        if mask_pad_ is not None:
+            # Zero the padded projections before the gates: selecting the previous state below is not enough on
+            # its own, because 0 * NaN in the backward of the gate arithmetic would still poison the gradients.
+            pad_5d = mask_pad_.view(length, batch, 1, 1, 1)
+            u = torch.where(pad_5d, torch.zeros_like(u), u)
 
         if is_custom:
             weight_c = weight_c.view(length, batch, bidir, d, 2)
+            if mask_pad_ is not None:
+                weight_c = torch.where(pad_5d, torch.zeros_like(weight_c), weight_c)
             forget_wc = weight_c[..., 0]
             reset_wc = weight_c[..., 1]
         else:
@@ -176,6 +193,10 @@ class SRU_Compute_CPU():
             x_prime = None
         elif k == 3:
             x_prime = x.view(length, batch, bidir, d)
+            if mask_pad_ is not None:
+                x_prime = torch.where(
+                    mask_pad_.view(length, batch, 1, 1), torch.zeros_like(x_prime), x_prime
+                )
             x_prime = x_prime * scale_x if scale_x is not None else x_prime
         else:
             x_prime = u[..., 3]
@@ -218,7 +239,7 @@ class SRU_Compute_CPU():
                     reset_t = (u2[t] + c_prev*rw).sigmoid()
                 c_t = u0[t] + (c_prev - u0[t]) * forget_t
                 if mask_pad_ is not None:
-                    c_t = c_t * (1-mask_pad_[t]) + c_prev * mask_pad_[t]
+                    c_t = torch.where(mask_pad_[t], c_prev, c_t)
                 c_prev = c_t
 
                 if activation_type == 0:
@@ -236,7 +257,7 @@ class SRU_Compute_CPU():
                 else:
                     h_t = g_c_t * mask_c_ * reset_t
                 if mask_pad_ is not None:
-                    h_t = h_t * (1-mask_pad_[t])
+                    h_t = torch.where(mask_pad_[t], torch.zeros_like(h_t), h_t)
                 h[t, :, di, :] = h_t
 
             c_final.append(c_t.view(batch, d))
