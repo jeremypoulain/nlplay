@@ -855,6 +855,10 @@ def _callable_config_parts(func):
         self_slots = _slot_values(self_obj)
         if self_slots:
             add("self_slots", self_slots)
+        if not isinstance(state, dict) and not self_slots:
+            # A native owner (dict.get, str.format): its value is its configuration, and one whose
+            # repr cannot identify it makes the cleaner unidentifiable.
+            add("self_value", self_obj)
     if not (
         inspect.isfunction(func) or inspect.ismethod(func) or inspect.isbuiltin(func)
         or isinstance(func, functools.partial)
