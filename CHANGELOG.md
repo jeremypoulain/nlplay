@@ -3,7 +3,7 @@
 All notable changes to nlplay are documented here, following
 [Keep a Changelog](https://keepachangelog.com/) and semantic versioning.
 
-## [0.1.0] - 2026-12-14
+## [0.1.0] - Unreleased
 
 First public release on PyPI.
 
