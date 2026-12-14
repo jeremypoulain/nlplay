@@ -6,6 +6,8 @@ are adapted from other open-source projects, listed below with the license
 stated by each project in its repository (verified through the GitHub license
 API). Those portions remain under their respective licenses; each adapted file
 also keeps its original header naming its source project.
+The full license text of each source project, with its copyright notice, is in
+LICENSES/<owner>_<repository>.txt and ships with every distribution.
 
 - SRU (Simple Recurrent Units) — nlplay/models/pytorch/classifiers/sru/
   (sru_model.py, srupp_model.py, sru_functional.py, cuda_functional.py and the

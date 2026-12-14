@@ -29,9 +29,19 @@ def plot_axes(ax=None, show=False, output_path=None, dpi=150, **subplots_kw):
         yield ax
         if output_path is not None:
             first = ax.flat[0] if hasattr(ax, "flat") else ax
-            first.get_figure(root=True).savefig(output_path, dpi=dpi, bbox_inches="tight")
+            _root_figure(first).savefig(output_path, dpi=dpi, bbox_inches="tight")
         if plt is not None:
             plt.show()
     finally:
         if plt is not None:
             plt.close(fig)
+
+
+def _root_figure(artist):
+    """The top-level figure of artist, a SubFigure's parent included (get_figure(root=True) needs Matplotlib 3.10)."""
+    try:
+        return artist.get_figure(root=True)
+    except TypeError:
+        figure = artist.figure
+        # Before 3.10, a SubFigure's figure attribute is its root figure, and a Figure's is itself
+        return figure.figure
