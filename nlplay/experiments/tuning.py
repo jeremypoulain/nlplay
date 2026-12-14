@@ -13,6 +13,7 @@ import logging
 import math
 import os
 from collections.abc import Callable
+from uuid import uuid4
 
 import numpy as np
 from sklearn.base import clone, is_classifier
@@ -81,7 +82,9 @@ def make_objective(
     :param val_ds: selects the best epoch and gives the trial value.
     :param seed: same seed for every trial, so that the trials differ by their values and not their seeds.
     :param monitor: validation metric, also the trial value, see study_direction.
-    :param model_output_folder: folder of the per trial checkpoints, named with the trial number.
+    :param model_output_folder: folder of the per trial checkpoints, named with a run id unique to
+        this objective followed by the trial number, so concurrent studies in the same folder
+        cannot overwrite or delete each other's checkpoints.
     :param keep_checkpoints: keep the checkpoint of each trial, deleted after the trial by default.
     :param prune: report each epoch to the trial, so that the study pruner can stop it.
     :param trainer_kwargs: other PytorchModelTrainer parameters, e.g. batch_size, epochs, early_stopping_patience.
@@ -91,6 +94,8 @@ def make_objective(
     study_direction(monitor)
     if "test_ds" in trainer_kwargs:
         raise ValueError("The search uses the validation split only, evaluate the test split after it")
+    # Unique to this objective: trial numbers alone collide between concurrent studies.
+    run_id = uuid4().hex
 
     def objective(trial) -> float:
         set_seed(seed)
@@ -98,7 +103,7 @@ def make_objective(
         trainer = PytorchModelTrainer(
             model, criterion_factory(), optimizer, lr_scheduler=scheduler[0] if scheduler else None,
             train_ds=train_ds, val_ds=val_ds, monitor=monitor, model_output_folder=model_output_folder,
-            checkpoint_file_suffix=f"trial{trial.number}", **trainer_kwargs,
+            checkpoint_file_suffix=f"{run_id}_trial{trial.number}", **trainer_kwargs,
         )
         try:
             trainer.train_evaluate(seed=seed, check_dl=False,
