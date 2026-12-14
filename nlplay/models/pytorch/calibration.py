@@ -114,8 +114,11 @@ class SMARTScaler(nn.Module):
         return top_two[:, :1] - top_two[:, 1:]
 
     def _temperatures(self, margins):
+        # The network runs in its parameter dtype (float64 logits keep their precision elsewhere), the
+        # temperatures come back in the margin dtype
         normalized = (margins - self.margin_mean) / self.margin_std
-        return 0.1 + F.softplus(self.temperature_net(normalized))
+        net_dtype = self.temperature_net[0].weight.dtype
+        return (0.1 + F.softplus(self.temperature_net(normalized.to(net_dtype)))).to(margins.dtype)
 
     def temperatures(self, logits):
         """Return one positive temperature per example."""

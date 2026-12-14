@@ -693,3 +693,107 @@ def test_gradient_accumulation_weights_batches_by_example_count(tmp_path):
     large = run(batch_size=3, accumulation_steps=1)  # the same three examples in one batch
     for name, value in large.items():
         torch.testing.assert_close(accumulated[name], value)
+
+
+class _RecordingScaler:
+    instances = []
+
+    def __init__(self, device, enabled=True):
+        self.enabled = enabled
+        self.loaded = []
+        _RecordingScaler.instances.append(self)
+
+    def is_enabled(self):
+        return self.enabled
+
+    def load_state_dict(self, state):
+        self.loaded.append(state)
+
+    def state_dict(self):
+        return {"scale": 456.0}
+
+    def scale(self, loss):
+        return loss
+
+    def step(self, optimizer):
+        optimizer.step()
+
+    def update(self):
+        pass
+
+    def get_scale(self):
+        return 1.0
+
+
+def _scaler_trainer(tmp_path, monkeypatch):
+    train_ds, _ = _datasets()
+    model = nn.Linear(4, 2)
+    trainer = PytorchModelTrainer(
+        model, nn.CrossEntropyLoss(), torch.optim.SGD(model.parameters(), lr=0.1),
+        train_ds=train_ds, batch_size=16, epochs=1, device="cpu",
+        model_output_folder=str(tmp_path / "models"),
+    )
+    os.makedirs(os.path.dirname(trainer.checkpoint_path), exist_ok=True)
+    _RecordingScaler.instances = []
+    monkeypatch.setattr(torch.amp, "GradScaler", _RecordingScaler)
+    return trainer, model
+
+
+def test_a_checkpoint_without_scaler_state_replaces_the_pending_one(tmp_path, monkeypatch):
+    trainer, model = _scaler_trainer(tmp_path, monkeypatch)
+    path_a, path_b = str(tmp_path / "a.pt"), str(tmp_path / "b.pt")
+    torch.save({"model": model.state_dict(), "grad_scaler": {"scale": 123.0}}, path_a)
+    torch.save({"model": model.state_dict()}, path_b)
+    trainer.load_checkpoint(path_a)
+    trainer.load_checkpoint(path_b)
+    monkeypatch.setattr(trainer_module, "mixed_precision_dtype", lambda mode, device: torch.float16)
+    trainer.train_evaluate(check_dl=False)
+    assert _RecordingScaler.instances[0].loaded == []
+
+
+def test_a_float32_run_discards_the_pending_scaler_state(tmp_path, monkeypatch):
+    trainer, model = _scaler_trainer(tmp_path, monkeypatch)
+    path = str(tmp_path / "a.pt")
+    torch.save({"model": model.state_dict(), "grad_scaler": {"scale": 123.0}}, path)
+    trainer.load_checkpoint(path)
+    monkeypatch.setattr(trainer_module, "mixed_precision_dtype", lambda mode, device: None)
+    trainer.train_evaluate(check_dl=False)
+    monkeypatch.setattr(trainer_module, "mixed_precision_dtype", lambda mode, device: torch.float16)
+    trainer.train_evaluate(check_dl=False)
+    assert [s.loaded for s in _RecordingScaler.instances] == [[], []]
+
+
+def test_autocast_construction_failure_restores_the_cuda_device(tmp_path, monkeypatch):
+    trainer, _ = _trainer(tmp_path, 1, [0.6])
+    events = []
+
+    class FakeDeviceContext:
+        def __init__(self, device):
+            self.device = device
+
+        def __enter__(self):
+            events.append(("enter", self.device))
+
+        def __exit__(self, *exc):
+            events.append(("exit", self.device))
+            return False
+
+    def failing_autocast(*args, **kwargs):
+        raise RuntimeError("bfloat16 is not supported on this device")
+
+    monkeypatch.setattr(torch.cuda, "device", lambda device: FakeDeviceContext(device))
+    monkeypatch.setattr(torch, "autocast", failing_autocast)
+    trainer.amp_dtype = torch.bfloat16
+    device = torch.device("cuda:1")
+    with pytest.raises(RuntimeError, match="bfloat16"):
+        with trainer._autocast(device):
+            pass
+    assert events == [("enter", device), ("exit", device)]
+    # The LR finder enters the same contexts
+    events.clear()
+    finder = trainer_module.LRFinder.__new__(trainer_module.LRFinder)
+    finder._run_device = device
+    with pytest.raises(RuntimeError, match="bfloat16"):
+        with finder._autocast_context(True, torch.bfloat16, "cuda"):
+            pass
+    assert events == [("enter", device), ("exit", device)]

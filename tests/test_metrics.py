@@ -157,3 +157,13 @@ def test_predict_accepts_numpy_probabilities():
     assert isinstance(y_prob, np.ndarray)
     np.testing.assert_allclose(y_prob, torch.softmax(logits * 2, dim=1).numpy())
     np.testing.assert_array_equal(y_pred, [0, 1, 1])
+
+
+def test_evaluate_reorders_the_probability_columns_to_the_requested_labels():
+    # The model scores are in class index order, the report is requested in the order [1, 0]
+    logits = torch.log(torch.tensor([[0.9, 0.1], [0.1, 0.9]]))
+    loader = DataLoader(TensorDataset(logits, torch.tensor([0, 1])), batch_size=2)
+    results = evaluate(nn.Identity(), loader, "cpu", labels=[1, 0])
+    assert results["roc_auc"] == pytest.approx(1.0)
+    assert results["log_loss"] == pytest.approx(-math.log(0.9))
+    assert results["confusion_matrix"].tolist() == [[1, 0], [0, 1]]
