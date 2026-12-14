@@ -89,6 +89,19 @@ def test_run_torch_and_summarize(tmp_path):
     assert "history" not in summary.columns
 
 
+def test_run_torch_on_cpu_reports_no_cuda_peak(tmp_path):
+    # Even on a CUDA host, a run_torch(..., device="cpu") trains on the CPU and must not report its CUDA peak
+    encoder, ds = datasets()
+
+    def build():
+        model = DAN2L(2, encoder.vocab_size, 8, hidden_size=8)
+        return model, torch.optim.Adam(model.parameters(), lr=0.05)
+
+    rows = run_torch("dan", build, ds, ds, seeds=(0,), epochs=1, device="cpu",
+                     model_output_folder=str(tmp_path / "models"))
+    assert rows[0]["peak_vram_mb"] is None
+
+
 def test_run_sklearn(tmp_path):
     results_file = str(tmp_path / "results.csv")
     rows = run_sklearn("logreg", lambda seed: make_pipeline(CountVectorizer(), LogisticRegression(random_state=seed)),

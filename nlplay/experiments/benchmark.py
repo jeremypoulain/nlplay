@@ -127,7 +127,11 @@ def run_torch(
     :returns: one row per seed.
     """
     rows = []
-    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    # The trainer resolves trainer_kwargs["device"] the same way, so the CUDA memory statistics below
+    # describe the device actually trained on (no CUDA peak for a CPU run on a CUDA host)
+    requested_device = trainer_kwargs.get("device")
+    device = torch.device(requested_device if requested_device is not None else
+                          "cuda" if torch.cuda.is_available() else "cpu")
     for seed in seeds:
         set_seed(seed)
         model, optimizer, *scheduler = build()

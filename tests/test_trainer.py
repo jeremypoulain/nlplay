@@ -2,6 +2,7 @@ import itertools
 import math
 import multiprocessing
 import os
+from datetime import datetime
 
 import numpy as np
 import pytest
@@ -438,3 +439,257 @@ def test_subsets_keep_the_padding_and_bucketing_of_their_dataset(tmp_path):
     model = nn.Sequential(nn.EmbeddingBag(20, 2))
     logits, targets = predict_logits(model, loader, "cpu")
     assert targets.tolist() == [labels[p] for p in positions]
+
+
+def test_mixed_precision_dtype_queries_bf16_on_the_requested_device(monkeypatch):
+    state = {"current": 0, "entered": []}
+
+    class FakeDeviceContext:
+        def __init__(self, device):
+            self.device = device
+
+        def __enter__(self):
+            state["entered"].append(self.device)
+            state["current"] = self.device.index or 0
+
+        def __exit__(self, *exc):
+            return False
+
+    monkeypatch.setattr(torch.cuda, "device", lambda device: FakeDeviceContext(device))
+    monkeypatch.setattr(torch.cuda, "is_bf16_supported", lambda including_emulation=True: state["current"] == 0)
+    monkeypatch.setattr(torch.cuda, "get_device_capability", lambda device=None: (6, 1))
+    # cuda:0 supports bf16 in this fake, the requested GTX 1080 on cuda:1 does not (and has no Tensor Cores)
+    assert trainer_module.mixed_precision_dtype(True, torch.device("cuda:1")) is None
+    assert state["entered"] == [torch.device("cuda:1")]
+    assert trainer_module.mixed_precision_dtype(True, torch.device("cuda:0")) == torch.bfloat16
+
+
+def test_lr_finder_reset_false_is_rejected_by_the_trainer(tmp_path, monkeypatch):
+    trainer, fake_accuracy = _trainer(tmp_path, 1, [0.6])
+    monkeypatch.setattr(trainer_module, "compute_accuracy", fake_accuracy)
+    before = {k: v.clone() for k, v in trainer.model.state_dict().items()}
+    with pytest.raises(ValueError, match=r"reset=False"):
+        trainer.train_evaluate(check_dl=False, run_lr_finder=True, lr_finder_kwargs={"reset": False})
+    for name, value in before.items():
+        assert torch.equal(trainer.model.state_dict()[name], value)
+    assert trainer.history == []
+
+
+def test_run_ids_are_unique_within_one_second(monkeypatch):
+    class FakeDatetime:
+        @staticmethod
+        def now():
+            return datetime(2026, 1, 1, 12, 0, 0)
+
+    monkeypatch.setattr(trainer_module, "datetime", FakeDatetime)
+    first, second = trainer_module._new_run_id(), trainer_module._new_run_id()
+    assert first != second and first.startswith("20260101_120000_")
+
+
+def test_data_shapes_formats_dict_inputs_by_key(tmp_path):
+    assert trainer_module._data_shapes({"input_ids": torch.zeros(2, 3)}) == "{'input_ids': (2, 3)}"
+
+    class DictDataset(torch.utils.data.Dataset):
+        def __len__(self):
+            return 8
+
+        def __getitem__(self, i):
+            return {"input_ids": torch.randn(4)}, int(i % 2)
+
+    class DictModel(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.fc = nn.Linear(4, 2)
+
+        def forward(self, input_ids):
+            return self.fc(input_ids)
+
+    model = DictModel()
+    trainer = PytorchModelTrainer(
+        model, nn.CrossEntropyLoss(), torch.optim.SGD(model.parameters(), lr=0.1),
+        train_ds=DictDataset(), batch_size=4, epochs=1, device="cpu",
+        model_output_folder=str(tmp_path / "models"),
+    )
+    trainer.train_evaluate()  # check_dl=True formats the dict batch instead of raising AttributeError
+    assert len(trainer.all_train_loss_hist) == 2
+
+
+def test_history_is_cleared_when_a_later_run_fails_before_training(tmp_path, monkeypatch):
+    trainer, fake_accuracy = _trainer(tmp_path, 1, [0.6])
+    monkeypatch.setattr(trainer_module, "compute_accuracy", fake_accuracy)
+    trainer.train_evaluate(check_dl=False)
+    assert len(trainer.history) == 1
+
+    def boom(data):
+        raise RuntimeError("loader check boom")
+
+    monkeypatch.setattr(trainer_module, "_data_shapes", boom)
+    with pytest.raises(RuntimeError, match="loader check boom"):
+        trainer.train_evaluate(check_dl=True)
+    assert trainer.history == [] and trainer.best_epoch == -1
+
+
+def test_loaded_grad_scaler_state_is_applied_by_the_next_run(tmp_path, monkeypatch):
+    train_ds, _ = _datasets()
+    model = nn.Linear(4, 2)
+    trainer = PytorchModelTrainer(
+        model, nn.CrossEntropyLoss(), torch.optim.SGD(model.parameters(), lr=0.1),
+        train_ds=train_ds, batch_size=16, epochs=1, device="cpu",
+        model_output_folder=str(tmp_path / "models"),
+    )
+    os.makedirs(os.path.dirname(trainer.checkpoint_path), exist_ok=True)
+    torch.save({"model": model.state_dict(), "grad_scaler": {"scale": 123.0}}, trainer.checkpoint_path)
+    trainer.load_checkpoint(trainer.checkpoint_path)
+    assert trainer.grad_scaler is None  # a fresh trainer has no scaler yet: the state stays pending
+
+    class FakeScaler:
+        instances = []
+
+        def __init__(self, device, enabled=True):
+            self.enabled = enabled
+            self.loaded = []
+            FakeScaler.instances.append(self)
+
+        def is_enabled(self):
+            return self.enabled
+
+        def load_state_dict(self, state):
+            self.loaded.append(state)
+
+        def state_dict(self):
+            return {"scale": 456.0}
+
+        def scale(self, loss):
+            return loss
+
+        def step(self, optimizer):
+            optimizer.step()
+
+        def update(self):
+            pass
+
+        def get_scale(self):
+            return 1.0
+
+    monkeypatch.setattr(torch.amp, "GradScaler", FakeScaler)
+    monkeypatch.setattr(trainer_module, "mixed_precision_dtype", lambda mode, device: torch.float16)
+    trainer.train_evaluate(check_dl=False)
+    assert FakeScaler.instances[0].loaded == [{"scale": 123.0}]
+
+
+def test_scheduler_is_not_stepped_when_the_scaler_skips_an_update(tmp_path, monkeypatch):
+    train_ds, _ = _datasets()
+    model = nn.Linear(4, 2)
+    optimizer = torch.optim.SGD(model.parameters(), lr=0.5)
+    scheduler = torch.optim.lr_scheduler.LambdaLR(optimizer, lambda step: 1.0)
+    trainer = PytorchModelTrainer(
+        model, nn.CrossEntropyLoss(), optimizer, lr_scheduler=scheduler,
+        train_ds=train_ds, batch_size=16, epochs=1, device="cpu",
+        model_output_folder=str(tmp_path / "models"),
+    )
+
+    class FakeScaler:
+        def __init__(self, device, enabled=True):
+            self.enabled = enabled
+            self._scale = 8.0
+            self._skip = False
+            self._steps = 0
+
+        def is_enabled(self):
+            return self.enabled
+
+        def state_dict(self):
+            return {"scale": self._scale}
+
+        def scale(self, loss):
+            return loss
+
+        def get_scale(self):
+            return self._scale
+
+        def step(self, opt):
+            self._steps += 1
+            if self._steps == 1:
+                self._skip = True  # as with nonfinite gradients: the scaler skips this update
+            else:
+                opt.step()
+
+        def update(self):
+            if self._skip:
+                self._scale /= 2
+                self._skip = False
+
+    monkeypatch.setattr(torch.amp, "GradScaler", FakeScaler)
+    monkeypatch.setattr(trainer_module, "mixed_precision_dtype", lambda mode, device: torch.float16)
+    trainer.train_evaluate(check_dl=False)
+    # 64 examples in batches of 16: four updates, the first skipped, so three scheduler steps
+    assert scheduler.last_epoch == 3
+
+
+def test_variable_batch_count_epoch_steps_every_group(tmp_path):
+    class VariableSampler:
+        """Two batches in the first epoch, three in the second, planned alike LengthBucketBatchSampler."""
+
+        def __init__(self):
+            self.epoch = 0
+            self._planned = None
+
+        def _plan(self):
+            count = 2 if self.epoch % 2 == 0 else 3
+            self.epoch += 1
+            return [[i] for i in range(count)]
+
+        def __iter__(self):
+            batches = self._planned if self._planned is not None else self._plan()
+            self._planned = None
+            yield from batches
+
+        def __len__(self):
+            if self._planned is None:
+                self._planned = self._plan()
+            return len(self._planned)
+
+    class VariableDataset(torch.utils.data.Dataset):
+        def __len__(self):
+            return 3
+
+        def __getitem__(self, i):
+            return torch.tensor([float(i), 1.0]), i % 2
+
+        def batch_sampler(self, batch_size, shuffle):
+            return VariableSampler()
+
+    torch.manual_seed(0)
+    model = nn.Linear(2, 2)
+    optimizer = torch.optim.SGD(model.parameters(), lr=0.5)
+    steps = []
+    optimizer.register_step_pre_hook(lambda opt, args, kwargs: steps.append(1))
+    trainer = PytorchModelTrainer(
+        model, nn.CrossEntropyLoss(), optimizer, train_ds=VariableDataset(), batch_size=1, epochs=2,
+        gradient_accumulation_steps=2, device="cpu", report_train_accuracy=False,
+        model_output_folder=str(tmp_path / "models"),
+    )
+    trainer.train_evaluate(check_dl=False)
+    # epoch 1: one group of two batches; epoch 2: a group of two plus a final single batch, all stepped
+    assert len(steps) == 3
+    assert len(trainer.all_train_loss_hist) == 5
+
+
+def test_gradient_accumulation_weights_batches_by_example_count(tmp_path):
+    def run(batch_size, accumulation_steps):
+        torch.manual_seed(0)
+        x = torch.tensor([[1.0, 0.0], [0.0, 1.0], [1.0, 1.0]])
+        ds = TensorDataset(x, torch.tensor([0, 1, 0]))
+        model = nn.Linear(2, 2)
+        trainer = PytorchModelTrainer(
+            model, nn.CrossEntropyLoss(), torch.optim.SGD(model.parameters(), lr=0.5), train_ds=ds,
+            batch_size=batch_size, epochs=1, gradient_accumulation_steps=accumulation_steps, device="cpu",
+            report_train_accuracy=False, model_output_folder=str(tmp_path / "models"),
+        )
+        trainer.train_evaluate(check_dl=False)
+        return {k: v.clone() for k, v in model.state_dict().items()}
+
+    accumulated = run(batch_size=2, accumulation_steps=2)  # batches of 2 and 1 examples
+    large = run(batch_size=3, accumulation_steps=1)  # the same three examples in one batch
+    for name, value in large.items():
+        torch.testing.assert_close(accumulated[name], value)

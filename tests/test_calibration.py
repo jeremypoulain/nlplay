@@ -213,6 +213,40 @@ class _ProbaModel(nn.Module):
         return torch.full_like(logits, 1.0 / logits.shape[1])
 
 
+def test_float_binary_targets_are_normalized_on_loader_paths():
+    # A binary classifier trained on float 0.0 / 1.0 targets: fitting and evaluating must accept them
+    logits = torch.tensor([[2.0, 0.0], [0.0, 2.0], [2.0, 0.0], [0.0, 2.0]])
+    dl = DataLoader(TensorDataset(logits, torch.tensor([0.0, 1.0, 0.0, 1.0])), batch_size=2)
+    assert fit_temperature(_Fixed(), dl, "cpu").scaler.temperature > 0
+    assert evaluate_calibration(_Fixed(), dl, "cpu")["accuracy"] == pytest.approx(1.0)
+    assert TemperatureScaler().fit(logits, torch.tensor([0.0, 1.0, 0.0, 1.0])).temperature > 0
+    assert SMARTScaler().fit(logits, torch.tensor([0.0, 1.0, 0.0, 1.0]), max_iter=5) is not None
+    # Fractional targets are rejected instead of being truncated to a class index
+    with pytest.raises(ValueError, match="fractional|whole"):
+        TemperatureScaler().fit(logits, torch.tensor([0.5, 1.0, 0.0, 1.0]))
+    with pytest.raises(ValueError, match="class indices"):
+        calibration_metrics(np.array([0.5, 1.0]), np.array([[0.9, 0.1], [0.1, 0.9]]))
+
+
+def test_calibration_metrics_requires_one_valid_target_per_row():
+    y_prob = [[0.9, 0.1], [0.2, 0.8]]
+    with pytest.raises(ValueError, match="exactly 2 targets"):
+        calibration_metrics([0], y_prob)
+    with pytest.raises(ValueError, match=r"\[0, 2\)"):
+        calibration_metrics([0, -1], y_prob)
+    with pytest.raises(ValueError, match=r"\[0, 2\)"):
+        calibration_metrics([0, 2], y_prob)
+
+
+def test_calibration_metrics_does_not_allocate_a_square_identity():
+    # One row over 20,000 classes: an identity matrix would be a multi-gigabyte temporary for this call
+    y_prob = np.zeros((1, 20000))
+    y_prob[0, 0], y_prob[0, 1] = 0.1, 0.9
+    result = calibration_metrics([1], y_prob)
+    assert result["brier"] == pytest.approx(0.02)
+    assert result["accuracy"] == pytest.approx(1.0)
+
+
 def test_calibration_is_evaluated_on_the_model_probabilities():
     x = torch.tensor([[3.0, -3.0], [-2.0, 2.0], [4.0, 0.0], [0.0, 1.0]])
     loader = DataLoader(TensorDataset(x, torch.tensor([0, 1, 0, 1])), batch_size=2)

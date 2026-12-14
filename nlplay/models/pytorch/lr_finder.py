@@ -14,6 +14,7 @@ import math
 import os
 import random
 import tempfile
+from contextlib import ExitStack
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -84,18 +85,56 @@ def set_learning_rate(optimizer, lr: float, scheduler=None) -> None:
         logger.warning("set_learning_rate replaces the distinct peak learning rates %s of the parameter groups by "
                         "one learning rate %.3g", sorted(peaks), lr)
     scheduled = set()
+    rebased_initials = set()
     if scheduler is not None:
         for s in getattr(scheduler, "schedulers", [scheduler]):
             if hasattr(s, "base_lrs"):
+                # OneCycleLR steps towards the groups' max_lr / min_lr bounds, so rebasing only base_lrs
+                # would leave the old peak in place: scale every bound by lr / old peak instead.
+                one_cycle = isinstance(s, torch.optim.lr_scheduler.OneCycleLR)
+                new_base_lrs = []
                 for group, base_lr in zip(s.optimizer.param_groups, s.base_lrs):
-                    group["lr"] = lr * group["lr"] / base_lr if base_lr else lr
+                    if one_cycle and group.get("max_lr"):
+                        scale = lr / group["max_lr"]
+                        group["lr"] = group["lr"] * scale
+                        group["max_lr"] = lr
+                        if "min_lr" in group:
+                            group["min_lr"] = group["min_lr"] * scale
+                        if "initial_lr" in group:
+                            group["initial_lr"] = group["initial_lr"] * scale
+                            rebased_initials.add(id(group))
+                            new_base_lrs.append(group["initial_lr"])
+                        else:
+                            new_base_lrs.append(lr)
+                    else:
+                        group["lr"] = lr * group["lr"] / base_lr if base_lr else lr
+                        new_base_lrs.append(lr)
                     scheduled.add(id(group))
-                s.base_lrs = [lr] * len(s.base_lrs)
+                s.base_lrs = new_base_lrs
     for group in optimizer.param_groups:
         if id(group) not in scheduled:
             group["lr"] = lr
-        if "initial_lr" in group:
+        if "initial_lr" in group and id(group) not in rebased_initials:
             group["initial_lr"] = lr
+
+
+def _loader_generator_states(*loaders):
+    """(generator, state) pairs of every torch generator a loader or its samplers expose, de-duplicated."""
+    generators, seen = [], set()
+
+    def add(generator):
+        if generator is not None and id(generator) not in seen and hasattr(generator, "get_state"):
+            seen.add(id(generator))
+            generators.append(generator)
+
+    for loader in loaders:
+        if loader is None:
+            continue
+        add(getattr(loader, "generator", None))
+        for sampler in (getattr(loader, "sampler", None), getattr(loader, "batch_sampler", None)):
+            add(getattr(sampler, "generator", None))
+            add(getattr(getattr(sampler, "sampler", None), "generator", None))
+    return [(generator, generator.get_state()) for generator in generators]
 
 
 class LRFinder(object):
@@ -127,6 +166,7 @@ class LRFinder(object):
         self.result = LRFinderResult()
         self.device = device
         self.state_cacher = StateCacher(memory_cache, cache_dir=cache_dir)
+        self._loader_generator_states = []
         self._capture_state()
 
     def _capture_state(self):
@@ -161,9 +201,21 @@ class LRFinder(object):
         """
         Restore the model, the optimizer state, the learning rates, the train / eval mode and the random
         number generators to their initial states, so that the range test has no side effect.
+        The generators of the loaders used by the last range test are restored too when they expose one.
+        Restoring the parent process RNG cannot rewind the state of persistent DataLoader workers, whose
+        own RNG state lives in the worker processes. Every restore is attempted even when an earlier one
+        fails, and the first failure is raised afterwards.
         """
-        self.model.load_state_dict(self.state_cacher.retrieve("model"))
-        self.optimizer.load_state_dict(self.state_cacher.retrieve("optimizer"))
+        error = None
+        try:
+            self.model.load_state_dict(self.state_cacher.retrieve("model"))
+        except Exception as exc:  # re-raised below after the other restores
+            error = exc
+        try:
+            self.optimizer.load_state_dict(self.state_cacher.retrieve("optimizer"))
+        except Exception as exc:
+            if error is None:
+                error = exc
         for group, initial in zip(self.optimizer.param_groups, self._initial_groups):
             group.update(initial)
         self.model.to(self.model_device)
@@ -177,6 +229,14 @@ class LRFinder(object):
         torch.set_rng_state(torch_state)
         if cuda_states is not None:
             torch.cuda.set_rng_state_all(cuda_states)
+        for generator, state in getattr(self, "_loader_generator_states", []):
+            try:
+                generator.set_state(state)
+            except Exception as exc:
+                if error is None:
+                    error = exc
+        if error is not None:
+            raise error
 
     def range_test(
         self,
@@ -208,12 +268,15 @@ class LRFinder(object):
         :param suggestion: "min_div_10" (lr of the lowest loss / 10, the most reliable on AG News over 5 losses
             and 2 optimizers), "valley" (inside the longest decreasing part of the curve, fastai default) or
             "steepest" (steepest decrease of the smoothed loss).
-        :param reset: restore the model and optimizer at the end of the test.
+        :param reset: restore the model and optimizer at the end of the test, including the RNG state and
+            the generators of the loaders when they expose one (persistent worker state is not rewound).
         :param amp: native mixed precision (torch.autocast), with a GradScaler for float16 on cuda.
         :param amp_dtype: autocast dtype, torch.float16 or torch.bfloat16.
         :returns: the suggested learning rate, None if the test is too short to suggest one, the full
             outcome is stored in self.result.
         """
+        if accumulation_steps < 1:
+            raise ValueError(f"accumulation_steps must be positive, got {accumulation_steps!r}")
         if not 0 < start_lr < end_lr:
             raise ValueError("start_lr must be positive and lower than end_lr")
         if not 0 <= smooth_f < 1:
@@ -228,23 +291,29 @@ class LRFinder(object):
         self.history = {"lr": [], "loss": []}
         self.best_loss = None
         self._capture_state()
-        run_device = self.device or self.model_device
-        self.model.to(run_device)
-        device_type = torch.device(run_device).type
-        self._amp = (amp, amp_dtype, device_type)
-        use_scaler = amp and amp_dtype == torch.float16 and device_type == "cuda"
-        # torch.amp.GradScaler exists since PyTorch 2.3, torch.cuda.amp.GradScaler before
-        if hasattr(torch.amp, "GradScaler"):
-            self._scaler = torch.amp.GradScaler(device_type, enabled=use_scaler)
-        else:
-            self._scaler = torch.cuda.amp.GradScaler(enabled=use_scaler)
+        # A file-backed snapshot that the restricted loader cannot restore must fail here, before any
+        # update, instead of midway through reset once the scan has changed the model.
+        self.state_cacher.validate()
         diverged = False
-        avg_loss, beta = 0.0, 1.0 - smooth_f
-        iter_wrapper = DataLoaderIterWrapper(train_loader)
-        # Schedule-free optimizers must be in train mode to step, reset restores their mode
-        if hasattr(self.optimizer, "train"):
-            self.optimizer.train()
         try:
+            self._loader_generator_states = _loader_generator_states(train_loader, val_loader)
+            run_device = self.device or self.model_device
+            self._run_device = torch.device(run_device)
+            self.model.to(run_device)
+            device_type = self._run_device.type
+            self._amp = (amp, amp_dtype, device_type)
+            use_scaler = amp and amp_dtype == torch.float16 and device_type == "cuda"
+            # torch.amp.GradScaler exists since PyTorch 2.3, torch.cuda.amp.GradScaler before
+            if hasattr(torch.amp, "GradScaler"):
+                self._scaler = torch.amp.GradScaler(str(self._run_device) if device_type == "cuda" else device_type,
+                                                     enabled=use_scaler)
+            else:
+                self._scaler = torch.cuda.amp.GradScaler(enabled=use_scaler)
+            avg_loss, beta = 0.0, 1.0 - smooth_f
+            iter_wrapper = DataLoaderIterWrapper(train_loader)
+            # Schedule-free optimizers must be in train mode to step, reset restores their mode
+            if hasattr(self.optimizer, "train"):
+                self.optimizer.train()
             for iteration, lr in enumerate(tqdm(lrs)):
                 # The recorded learning rate is the one used for this step
                 for group in self.optimizer.param_groups:
@@ -298,7 +367,9 @@ class LRFinder(object):
             return None
         head = losses[: max(5, len(losses) // 10)]
         baseline, noise = float(np.median(head)), float(np.std(head))
-        if baseline - losses.min() < max(min_decrease * abs(baseline), 3 * noise):
+        improvement = baseline - float(losses.min())
+        # Zero improvement (e.g. an all-zero curve, where the threshold is also zero) is no evidence at all
+        if improvement <= 0 or improvement < max(min_decrease * abs(baseline), 3 * noise):
             logger.warning(
                 "LR Finder: the loss did not decrease by {:.0%} over the test, no learning rate suggested, "
                 "try a higher end_lr or more iterations".format(min_decrease)
@@ -307,17 +378,26 @@ class LRFinder(object):
         if method == "min_div_10":
             return float(lrs[losses.argmin()] / 10)
         if method == "valley":
-            # Longest decreasing subsequence of the loss, the rate 2/3 into it (fastai valley)
+            # Longest decreasing subsequence of the loss, the rate 2/3 into it (fastai valley). The
+            # subsequence need not be contiguous, so reconstruct it from the predecessors instead of
+            # assuming it spans max_start..max_end.
             n = len(losses)
-            lds, max_start, max_end = [1] * n, 0, 0
+            lds, predecessors, max_end = [1] * n, [-1] * n, 0
             for i in range(1, n):
                 for j in range(i):
                     if losses[i] < losses[j] and lds[i] < lds[j] + 1:
                         lds[i] = lds[j] + 1
+                        predecessors[i] = j
                 if lds[max_end] < lds[i]:
-                    max_end, max_start = i, i - lds[i]
-            sections = (max_end - max_start) / 3
-            return float(lrs[max_start + int(sections) + int(sections / 2)])
+                    max_end = i
+            chain = []
+            index = max_end
+            while index != -1:
+                chain.append(index)
+                index = predecessors[index]
+            chain.reverse()
+            sections = (len(chain) - 1) / 3
+            return float(lrs[chain[int(sections) + int(sections / 2)]])
         end = len(lrs) - skip_end
         if end - skip_start < 3:
             return None
@@ -335,7 +415,7 @@ class LRFinder(object):
         self.optimizer.zero_grad()
         for _ in range(accumulation_steps):
             inputs, labels = self._move_to_device(*next(iter_wrapper))
-            with torch.autocast(device_type, dtype=amp_dtype, enabled=use_amp):
+            with self._autocast_context(use_amp, amp_dtype, device_type):
                 loss = compute_training_loss(self.model, self.criterion, inputs, labels) / accumulation_steps
             self._scaler.scale(loss).backward()
             total_loss += loss.item()
@@ -344,6 +424,16 @@ class LRFinder(object):
             self._scaler.step(opt)
         self._scaler.update()
         return total_loss
+
+    def _autocast_context(self, use_amp, amp_dtype, device_type):
+        # Autocast checks the current CUDA device when it is created, so enter the run device's context:
+        # on cuda:1 with cuda:0 current, a plain autocast("cuda") would initialise against cuda:0.
+        stack = ExitStack()
+        run_device = getattr(self, "_run_device", None)
+        if run_device is not None and run_device.type == "cuda":
+            stack.enter_context(torch.cuda.device(run_device))
+        stack.enter_context(torch.autocast(device_type, dtype=amp_dtype, enabled=use_amp))
+        return stack
 
     def _move_to_device(self, inputs, labels):
         device = self.device or self.model_device
@@ -360,11 +450,13 @@ class LRFinder(object):
                 inputs, labels = self._move_to_device(inputs, labels)
                 batch_size = len(labels)
                 # The criterion is assumed to average over the batch (reduction="mean")
-                with torch.autocast(device_type, dtype=amp_dtype, enabled=use_amp):
+                with self._autocast_context(use_amp, amp_dtype, device_type):
                     loss = compute_training_loss(self.model, self.criterion, inputs, labels)
                 running_loss += loss.item() * batch_size
                 count += batch_size
-        return running_loss / max(count, 1)
+        if count == 0:
+            raise ValueError("val_loader yielded no examples: the validation loader is empty")
+        return running_loss / count
 
     def plot(self, skip_start=10, skip_end=5, log_lr=True, show_lr=None, ax=None, show=False, output_path=None):
         """
@@ -437,6 +529,24 @@ class StateCacher(object):
         if not os.path.exists(fn):
             raise RuntimeError("Failed to load state in {}. File doesn't exist anymore.".format(fn))
         return torch.load(fn, map_location=lambda storage, location: storage, weights_only=True)
+
+    def validate(self):
+        """Check every file-backed snapshot loads with weights_only=True, before it is relied on to restore.
+
+        A state_dict holding a picklable custom object (e.g. a module's extra state) saves fine but may be
+        rejected by the restricted loader; plain tensor snapshots keep using the file cache.
+        """
+        if self.in_memory:
+            return
+        for key in self.cached:
+            try:
+                self.retrieve(key)
+            except Exception as exc:
+                raise RuntimeError(
+                    f"The file-backed LR finder snapshot {key!r} cannot be restored with weights_only=True "
+                    f"({exc}); this state requires the in-memory cache (memory_cache=True) or a supported "
+                    "plain-tensor representation"
+                ) from exc
 
     def close(self):
         """Remove the cached files."""

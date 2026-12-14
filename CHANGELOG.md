@@ -26,6 +26,17 @@ First public release on PyPI.
   pure-PyTorch recurrence, with the same results but about 100x slower (`NLPLAY_SRU_PYTHON=1` forces it).
 - Documentation in `docs/`: installation, models, datasets, tools, training scripts, fastText, and an
   architecture overview for contributors. The readme keeps the overview, installation and quickstart.
+- Trainer calibration: `PytorchModelTrainer(calibrate=True)` fits temperature scaling on the validation set and
+  `calibrate="smart"` fits SMART per-example temperatures; the fitted state is stored in the checkpoint,
+  `trainer.predict` returns the calibrated probabilities, and a reliability diagram is saved next to the checkpoint.
+- Schedule-free optimizers (`AdamWScheduleFree`, `SGDScheduleFree`, and the schedule-free options of
+  `fasttext_optimizer`): the trainer calls `optimizer.train()` while training and `optimizer.eval()` to use the
+  averaged weights. Callers who step these optimizers without the trainer must do the same themselves: call
+  `train()` before stepping and `eval()` for prediction, or the averaged weights are not used.
+- LR finder reset and scheduler support: `LRFinder.range_test` restores the model, optimizer, learning rates and
+  RNG state afterwards by default (`reset=True`), and `set_learning_rate` applies a suggested peak rate to an
+  attached scheduler, rebasing its base (and, for `OneCycleLR`, its `max_lr` / `min_lr` / `initial_lr`) bounds.
+  Through the trainer, `run_lr_finder=True` runs the probe and `apply_lr_finder=True` trains at the suggestion.
 
 ### Conventions
 
@@ -76,6 +87,15 @@ First public release on PyPI.
   the carried state or the gradients, and a training-mode cell-dropout mask under `no_grad` runs the Python loop
   instead of hitting the native CPU kernel. A `mask_pad` whose shape is not `(length, batch)` is rejected with a
   `ValueError` instead of being read past its end by the native CPU kernel.
+- Training hardening from review: accumulated batches are weighted by their example counts and every batch
+  group of an epoch (whose batch count can vary with token-budget batching) reaches an optimizer step; the
+  scheduler does not advance when an FP16 scaler skips an update, and a scaler state loaded from a checkpoint
+  is restored before the first resumed update; LR finder scans reject zero accumulation, empty validation
+  loaders and all-zero loss curves, preserve loader generators, and check file-backed snapshots before training,
+  while the trainer rejects `lr_finder_kwargs={"reset": False}`; binary float targets are normalised for
+  calibration, which now validates its targets without allocating a square identity; float64 scores keep their
+  precision when selecting a class, metric probabilities are reordered to the sorted label order sklearn
+  expects, each run gets a unique plot identifier, and benchmark CUDA peaks follow the requested device.
 
 ### Coming from the GitHub code
 
@@ -92,6 +112,11 @@ against it needs these updates:
 - The scikit-learn training scripts (`skl_nbsvm_train_script.py`, `skl_sgdlinear_train_script.py`) search their
   hyperparameters with Optuna through `nlplay.experiments.tuning` instead of hyperopt, which is no longer a
   dependency of the scripts: install `nlplay[tuning]` to run them.
+- Checkpoints are now saved under a model-specific filename, `checkpoint_<ModelClass>[_<suffix>].pt`, instead
+  of the shared `checkpoint_.pt`: find the new file through `trainer.checkpoint_path` and use
+  `checkpoint_file_suffix` to separate runs of the same model.
+- Apex is no longer used: `apex_opt_level` is deprecated and ignored (it only warns), so it does not select
+  the training precision any more. Use `use_mixed_precision` (`False`, `True`, `"bf16"` or `"fp16"`) instead.
 
 ### Documentation
 

@@ -6,6 +6,7 @@ import random
 import time
 import warnings
 from collections.abc import Callable
+from contextlib import ExitStack
 from datetime import datetime
 from pathlib import Path
 from uuid import uuid4
@@ -45,7 +46,19 @@ def mixed_precision_dtype(mode, device: torch.device):
     if device.type != "cuda":
         logger.warning("Mixed precision is only used on CUDA devices, training in float32 on %s", device)
         return None
-    bf16 = torch.cuda.is_bf16_supported(including_emulation=False)
+    # is_bf16_supported checks the current CUDA device, which need not be the requested one (cuda:1 while
+    # cuda:0 is current): query it inside the target device's context. On a host without CUDA (the mocked
+    # capability tests) entering the context fails and the plain query is the answer available there.
+    try:
+        device_ctx = torch.cuda.device(device)
+        device_ctx.__enter__()
+    except Exception:
+        bf16 = torch.cuda.is_bf16_supported(including_emulation=False)
+    else:
+        try:
+            bf16 = torch.cuda.is_bf16_supported(including_emulation=False)
+        finally:
+            device_ctx.__exit__(None, None, None)
     if mode == "bf16" or (mode is True and bf16):
         if bf16:
             return torch.bfloat16
@@ -65,13 +78,17 @@ def _atomic_save(obj, path: str) -> None:
 
 
 def _new_run_id() -> str:
-    return datetime.now().strftime("%Y%m%d_%H%M%S")
+    # The timestamp alone collides for two runs started within one second, whose plot files would overwrite
+    # each other: add a unique suffix (the checkpoint name does not use the run id and stays unchanged)
+    return "{}_{}".format(datetime.now().strftime("%Y%m%d_%H%M%S"), uuid4().hex[:8])
 
 
 def _data_shapes(data) -> str:
     """Shapes of one batch input, a tuple of tensors for pair models giving one shape per sentence."""
+    if isinstance(data, dict):
+        return "{" + ", ".join("{!r}: {}".format(key, _data_shapes(value)) for key, value in data.items()) + "}"
     if isinstance(data, (tuple, list)):
-        return str([tuple(d.shape) for d in data])
+        return str([tuple(d.shape) if hasattr(d, "shape") else _data_shapes(d) for d in data])
     return str(tuple(data.shape))
 
 
@@ -217,6 +234,9 @@ class PytorchModelTrainer(object):
         # Resolved on the training device by train_evaluate, None trains in float32
         self.amp_dtype = None
         self.grad_scaler = None
+        # FP16 scaler state loaded by load_checkpoint before train_evaluate creates its scaler, applied
+        # to that scaler before the first resumed update
+        self._pending_grad_scaler_state = None
 
 
     def train_evaluate(
@@ -256,11 +276,18 @@ class PytorchModelTrainer(object):
         self.es_counter, self.early_stop = 0, False
         self.stopped_by_callback = False
         self.all_train_loss_hist = []
+        self.history = []
         self.val_metrics = self.test_metrics = self.calibration_metrics = None
         self.calibrated_model = self.temperature = None
         set_seed(seed)
         self.run_id = _new_run_id()
         self._checkpoint_run_id = uuid4().hex
+        if run_lr_finder and lr_finder_kwargs and not lr_finder_kwargs.get("reset", True):
+            raise ValueError(
+                "lr_finder_kwargs must not set reset=False: the trainer's LR finder probe always restores "
+                "the model, optimizer and learning rate before training (reset=False stays available to "
+                "callers of LRFinder directly)"
+            )
         device = torch.device(self.device if self.device is not None else
                               "cuda" if torch.cuda.is_available() else "cpu")
         self._pin_memory = device.type == "cuda"
@@ -273,7 +300,13 @@ class PytorchModelTrainer(object):
         self.criterion = self.criterion.to(device)
         self.amp_dtype = mixed_precision_dtype(self.use_mixed_precision, device)
         # float16 needs loss scaling against gradient underflow, a disabled scaler is a pass-through
-        self.grad_scaler = torch.amp.GradScaler("cuda", enabled=self.amp_dtype == torch.float16)
+        scaler_device = str(device) if device.type == "cuda" else "cuda"
+        self.grad_scaler = torch.amp.GradScaler(scaler_device, enabled=self.amp_dtype == torch.float16)
+        # A scaler state loaded before this run (load_checkpoint on a fresh trainer) is applied to the
+        # enabled scaler created here, before the first resumed update; fresh runs keep the default scale
+        if self._pending_grad_scaler_state is not None and self.grad_scaler.is_enabled():
+            self.grad_scaler.load_state_dict(self._pending_grad_scaler_state)
+            self._pending_grad_scaler_state = None
         if self.amp_dtype is not None:
             logger.info("Mixed precision training in %s", self.amp_dtype)
 
@@ -286,7 +319,8 @@ class PytorchModelTrainer(object):
             precision = {"amp": True, "amp_dtype": self.amp_dtype} if self.amp_dtype is not None else {}
             suggested_lr = lr_finder.range_test(
                 self.train_dl,
-                **{"start_lr": 1e-6, "end_lr": 10, "num_iter": 100, **precision, **(lr_finder_kwargs or {})}
+                **{"start_lr": 1e-6, "end_lr": 10, "num_iter": 100, **precision, **(lr_finder_kwargs or {}),
+                   "reset": True}
             )
             if self.model_output_folder:
                 os.makedirs(self.model_output_folder, exist_ok=True)
@@ -330,7 +364,6 @@ class PytorchModelTrainer(object):
 
         # Loop over epochs
         start_time = time.time()
-        self.history = []
         cumulated_train_seconds = 0.0
         for epoch in range(self.n_epochs):
             train_losses = []
@@ -344,54 +377,72 @@ class PytorchModelTrainer(object):
             # Detached batch losses, read back to the CPU only when logged: a .item() per batch would make
             # every step wait for the GPU
             pending_losses = []
-            for batch_index, (batch_train_data, batch_train_labels) in enumerate(
-                self.train_dl
-            ):
+            # The batch count of this epoch: with token-budget batching a shuffled epoch can hold more or
+            # fewer batches than the first, so read len() immediately before the iterator consumes its plan
+            n_iters = len(self.train_dl)
+            train_iterator = iter(self.train_dl)
+            batch_index = 0
+            while True:
+                # One accumulation group, fetched ahead so its example total is known before any backward:
+                # the last group of the epoch may be shorter, and every fetched batch contributes to a step
+                group = []
+                while len(group) < accumulation_steps:
+                    try:
+                        group.append(next(train_iterator))
+                    except StopIteration:
+                        break
+                if not group:
+                    break
+                group_examples = sum(len(group_labels) for _, group_labels in group)
+                self.optimizer.zero_grad()
+                for batch_train_data, batch_train_labels in group:
+                    # transfer data to target device, tuples of tensors for pair models included
+                    batch_train_data = _to_device(batch_train_data, device)
+                    batch_train_labels = batch_train_labels.to(device)
 
-                # transfer data to target device, tuples of tensors for pair models included
-                batch_train_data = _to_device(batch_train_data, device)
-                batch_train_labels = batch_train_labels.to(device)
+                    # forward pass
+                    # Model specific losses are supported, e.g. hierarchical softmax or the LEAM regularization
+                    with self._autocast(device):
+                        loss = compute_training_loss(self.model, self.criterion, batch_train_data,
+                                                     batch_train_labels)
+                    pending_losses.append(loss.detach().float())
 
-                # Gradients of accumulation_steps batches are summed before each optimizer step, a group
-                # starts by zeroing them; the last group of the epoch may be shorter
-                group_start = batch_index - batch_index % accumulation_steps
-                group_size = min(accumulation_steps, n_iters - group_start)
-                if batch_index == group_start:
-                    self.optimizer.zero_grad()
+                    # Gradient, scaled for float16, of the group's mean loss: each mean-reduced batch loss
+                    # is weighted by its example count over the group's total (equal batches: 1/group size)
+                    weight = len(batch_train_labels) / group_examples if group_examples else 1 / len(group)
+                    self.grad_scaler.scale(loss * weight if weight != 1 else loss).backward()
 
-                # forward pass
-                # Model specific losses are supported, e.g. hierarchical softmax or the LEAM regularization
-                with self._autocast(device):
-                    loss = compute_training_loss(self.model, self.criterion, batch_train_data, batch_train_labels)
-                pending_losses.append(loss.detach().float())
+                    # Report intermediate loss value after a certain amount of batches
+                    if batch_index % log_interval == 0:
+                        losses += self._flush_losses(pending_losses)
+                        avg_train_loss = np.mean(losses)
+                        train_losses.append(avg_train_loss)
+                        logger.info(
+                            "   Info | Epoch: %03d/%03d | Batch %04d/%04d | Average Loss: %.6f"
+                            % (epoch + 1, self.n_epochs, batch_index + 1, n_iters, avg_train_loss)
+                        )
+                        losses = []
+                    batch_index += 1
 
-                # Computes gradient, scaled for float16, of the mean loss of the group
-                self.grad_scaler.scale(loss / group_size if group_size > 1 else loss).backward()
+                # Gradient Clipping, on the unscaled gradients
+                if self.max_grad_clip_norm is not None:
+                    self.grad_scaler.unscale_(self.optimizer)
+                    torch.nn.utils.clip_grad_norm_(self.model.parameters(), self.max_grad_clip_norm)
 
-                if batch_index + 1 == group_start + group_size:
-                    # Gradient Clipping, on the unscaled gradients
-                    if self.max_grad_clip_norm is not None:
-                        self.grad_scaler.unscale_(self.optimizer)
-                        torch.nn.utils.clip_grad_norm_(self.model.parameters(), self.max_grad_clip_norm)
+                # Update model parameters, a float16 step with inf or nan gradients is skipped by the scaler
+                # (its scale then drops in update()), in which case the scheduler must not advance either
+                # get_scale() waits for the GPU: only read it when a scheduler depends on the answer
+                watch_skips = self.lr_scheduler is not None and self.grad_scaler.is_enabled()
+                get_scale = getattr(self.grad_scaler, "get_scale", None) if watch_skips else None
+                scale_before = get_scale() if callable(get_scale) else None
+                step_result = self.grad_scaler.step(self.optimizer)
+                self.grad_scaler.update()
+                step_skipped = (step_result is False
+                                or (scale_before is not None and callable(get_scale) and get_scale() < scale_before))
 
-                    # Update model parameters, a float16 step with inf or nan gradients is skipped
-                    self.grad_scaler.step(self.optimizer)
-                    self.grad_scaler.update()
-
-                    # Adjust learning rate / scheduler if specified
-                    if self.lr_scheduler is not None:
-                        self.lr_scheduler.step()
-
-                # Report intermediate loss value after a certain amount of batches
-                if batch_index % log_interval == 0:
-                    losses += self._flush_losses(pending_losses)
-                    avg_train_loss = np.mean(losses)
-                    train_losses.append(avg_train_loss)
-                    logger.info(
-                        "   Info | Epoch: %03d/%03d | Batch %04d/%04d | Average Loss: %.6f"
-                        % (epoch + 1, self.n_epochs, batch_index + 1, n_iters, avg_train_loss)
-                    )
-                    losses = []
+                # Adjust learning rate / scheduler if specified, once per completed optimizer update
+                if self.lr_scheduler is not None and not step_skipped:
+                    self.lr_scheduler.step()
 
             losses += self._flush_losses(pending_losses)
             if device.type == "cuda":
@@ -457,6 +508,9 @@ class PytorchModelTrainer(object):
             self.save_checkpoint()
         elif self.best_epoch > 0:
             self.load_checkpoint(self.checkpoint_path)
+            # The scaler state of the best epoch was just applied to the current scaler: do not carry it
+            # pending into a later, unrelated run
+            self._pending_grad_scaler_state = None
             logger.info(
                 "Restored the model of the best epoch from {}".format(self.checkpoint_path)
             )
@@ -573,8 +627,17 @@ class PytorchModelTrainer(object):
         return self._output_path("reliability", ".png", run=True)
 
     def _autocast(self, device):
-        """Autocast context of the mixed precision dtype, a no-op in float32."""
-        return torch.autocast(device.type, dtype=self.amp_dtype or torch.float32, enabled=self.amp_dtype is not None)
+        """Autocast context of the mixed precision dtype, a no-op in float32.
+
+        Autocast initialisation checks the current CUDA device, so enter the requested device's context
+        (e.g. cuda:1 while cuda:0 is current) around its creation and use.
+        """
+        stack = ExitStack()
+        if device.type == "cuda":
+            stack.enter_context(torch.cuda.device(device))
+        stack.enter_context(torch.autocast(device.type, dtype=self.amp_dtype or torch.float32,
+                                           enabled=self.amp_dtype is not None))
+        return stack
 
     def _flush_losses(self, pending: list) -> list:
         """Reads the pending batch losses back in one transfer, records them and empties the list."""
@@ -654,8 +717,12 @@ class PytorchModelTrainer(object):
             self.optimizer.load_state_dict(checkpoint["optimizer"])
         if self.lr_scheduler is not None and "scheduler" in checkpoint:
             self.lr_scheduler.load_state_dict(checkpoint["scheduler"])
-        if self.grad_scaler is not None and self.grad_scaler.is_enabled() and "grad_scaler" in checkpoint:
-            self.grad_scaler.load_state_dict(checkpoint["grad_scaler"])
+        if "grad_scaler" in checkpoint:
+            # Kept pending: train_evaluate creates a fresh scaler, which this state is applied to before
+            # the first resumed update (and immediately, when an enabled scaler already exists)
+            self._pending_grad_scaler_state = checkpoint["grad_scaler"]
+            if self.grad_scaler is not None and self.grad_scaler.is_enabled():
+                self.grad_scaler.load_state_dict(checkpoint["grad_scaler"])
         self.calibrated_model = self.temperature = None
         if "smart_scaler" in checkpoint:
             scaler = SMARTScaler()
