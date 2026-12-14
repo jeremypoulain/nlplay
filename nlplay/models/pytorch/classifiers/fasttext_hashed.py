@@ -273,16 +273,13 @@ def fasttext_optimizer(
         # One group without weight decay, the layout of existing checkpoints
         optimizers = [optimizer_cls(sparse_params + dense_params, lr=lr, **optimizer_kwargs)]
     elif issubclass(optimizer_cls, sparse_ok_cls):
-        # Weight decay is dense only: decay would also try to add the dense decay term to sparse rows
-        group_kwargs = dict(optimizer_kwargs)
-        dense_weight_decay = group_kwargs.pop("weight_decay", None)
+        # Weight decay is dense only: decay would also try to add the dense decay term to sparse rows. The
+        # requested decay stays the constructor default, which the optimizer validates, and the sparse group
+        # overrides it with zero
         groups = [{"params": sparse_params, "weight_decay": 0.0}]
         if dense_params:
-            dense_group = {"params": dense_params}
-            if dense_weight_decay is not None:
-                dense_group["weight_decay"] = dense_weight_decay
-            groups.append(dense_group)
-        optimizers = [optimizer_cls(groups, lr=lr, **group_kwargs)]
+            groups.append({"params": dense_params})
+        optimizers = [optimizer_cls(groups, lr=lr, **optimizer_kwargs)]
     else:
         optimizers = [torch.optim.SparseAdam(sparse_params, lr=lr if sparse_lr is None else sparse_lr)]
         if dense_params:

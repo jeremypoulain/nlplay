@@ -16,9 +16,8 @@ import torch
 from torch.torch_version import TorchVersion
 from torch.utils.data import Dataset, DataLoader, Subset
 
-from nlplay.models.pytorch.classifiers.linear_svm import LinearSGD
 from nlplay.models.pytorch.dataset import SparseCSRDataset
-from nlplay.models.pytorch.lr_finder import LRFinder, compute_training_loss, set_learning_rate
+from nlplay.models.pytorch.lr_finder import LRFinder, compute_training_loss, linear_sgd_optimizers, set_learning_rate
 from nlplay.models.pytorch.utils import set_seed, get_gpu_info
 from nlplay.models.pytorch.calibration import (
     SMARTScaler, TemperatureScaledModel, TemperatureScaler, evaluate_calibration, fit_smart, fit_temperature,
@@ -361,9 +360,7 @@ class PytorchModelTrainer(object):
         logger.info("Number of iterations/epoch : {}".format(n_iters))
         accumulation_steps = self.gradient_accumulation_steps
         # LinearSGD steps on the summed loss of its samples, accumulated batches keep that contract
-        linear_sgd = isinstance(self.optimizer, LinearSGD) or any(
-            isinstance(opt, LinearSGD) for opt in getattr(self.optimizer, "optimizers", [])
-        )
+        linear_sgd = bool(linear_sgd_optimizers(self.optimizer))
         if accumulation_steps > 1:
             logger.info("Gradient accumulation over %d batches, %d optimizer steps/epoch",
                          accumulation_steps, math.ceil(n_iters / accumulation_steps))

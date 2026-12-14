@@ -14,6 +14,7 @@ from nlplay.models.pytorch.classifiers.linear_svm import LinearSGD, LinearSVM
 from nlplay.models.pytorch.losses import OneVsRestLoss
 from nlplay.models.pytorch.lr_finder import LRFinder, set_learning_rate
 from nlplay.models.pytorch.optimizer.combined import CombinedOptimizer, CombinedScheduler
+from nlplay.models.pytorch.optimizer.lookahead import Lookahead
 from nlplay.models.pytorch.optimizer.schedules import cosine_decay
 
 
@@ -118,6 +119,15 @@ def test_lr_finder_rejects_the_optimal_linear_sgd_schedule():
     constant = LinearSGD(LinearSVM(4, 2), learning_rate="constant", eta0=0.01)
     finder = LRFinder(constant.model, constant, OneVsRestLoss("hinge", reduction="sum"))
     finder.range_test(loader, start_lr=1e-3, end_lr=1e-1, num_iter=5)
+
+
+def test_lr_finder_rejects_the_optimal_schedule_inside_lookahead():
+    model = LinearSVM(4, 2)
+    optimizer = Lookahead(LinearSGD(model, learning_rate="optimal"))
+    finder = LRFinder(model, optimizer, OneVsRestLoss("hinge", reduction="sum"))
+    loader = DataLoader(TensorDataset(torch.randn(16, 4), torch.randint(0, 2, (16,))), batch_size=4)
+    with pytest.raises(ValueError, match="optimal"):
+        finder.range_test(loader, num_iter=5)
 
 
 def test_gradient_accumulation_averages_the_loss():
