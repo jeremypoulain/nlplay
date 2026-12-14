@@ -2,6 +2,7 @@ import torch
 import torch.nn.functional as F
 import torch.nn as nn
 from torch.nn import init
+from nlplay.models.pytorch.utils import copy_pretrained_vectors, masked_max, masked_mean, padding_mask, reset_padding_embedding, run_packed_rnn
 
 
 class CustomRNN(nn.Module):
@@ -17,9 +18,8 @@ class CustomRNN(nn.Module):
         rnn_bidirectional: bool = False,
         dropout:float = 0.15,
         pretrained_vec=None,
-        update_embedding: bool = False,
+        update_embedding: bool = True,
         padding_idx: int = 0,
-        apply_sm: bool = True,
     ):
 
         super().__init__()
@@ -28,7 +28,6 @@ class CustomRNN(nn.Module):
         self.rnn_encoder = None
         self.spatial_dropout = spatial_dropout
         self.dropout = dropout
-        self.apply_sm = apply_sm
 
         self.pretrained_vec = pretrained_vec
         self.embedding = nn.Embedding(
@@ -37,11 +36,11 @@ class CustomRNN(nn.Module):
             padding_idx=padding_idx,
         )
         if self.pretrained_vec is not None:
-            self.embedding.weight.data.copy_(torch.from_numpy(self.pretrained_vec))
+            copy_pretrained_vectors(self.embedding.weight, self.pretrained_vec)
         else:
             init.xavier_uniform_(self.embedding.weight)
-        if update_embedding:
-            self.embedding.weight.requires_grad = update_embedding
+        reset_padding_embedding(self.embedding)
+        self.embedding.weight.requires_grad = update_embedding
 
         if self.rnn_type == "lstm":
             self.rnn_encoder = nn.LSTM(
@@ -72,6 +71,7 @@ class CustomRNN(nn.Module):
 
     def forward(self, x):
 
+        mask = padding_mask(x, self.embedding.padding_idx)
         x = self.embedding(x)
 
         # Apply SpatialDropout
@@ -81,20 +81,19 @@ class CustomRNN(nn.Module):
         )
         x = x.permute(0, 2, 1)  # back to [batch, time, channels]
 
-        x, _ = self.rnn_encoder(x)
+        # Packed sequences, padding never enters the recurrence, outputs are aligned to the front
+        x, _, mask = run_packed_rnn(self.rnn_encoder, x, mask)
 
-        # apply average and max pooling on rnn output
-        avg_pool = torch.mean(x, 1)
-        max_pool, _ = torch.max(x, 1)
+        # apply average and max pooling on rnn output, padding positions excluded
+        avg_pool = masked_mean(x, mask)
+        max_pool = masked_max(x, mask)
 
         # concatenate average and max pooling
         feats = torch.cat((avg_pool, max_pool), 1)
-        feats = F.dropout(feats, self.dropout)
+        feats = F.dropout(feats, self.dropout, training=self.training)
 
         # pass through the output layer and return the output
         out = self.fc1(feats)
 
-        if self.apply_sm:
-            out = F.log_softmax(out, dim=1)
 
         return out
