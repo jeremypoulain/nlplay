@@ -12,7 +12,7 @@ python scripts/benchmark_script.py --help
 
 - The datasets (IMDB, AG News, SNLI...) and word vectors are downloaded and cached on first use by
   `DSManager` / `WordVectorsManager`, under `~/nlplay_data_cache` (set `NLPLAY_CACHE_DIR` to use another folder).
-- `skl_nbsvm_train_script.py` and `skl_sgdlinear_train_script.py` also need `hyperopt`, which is in
-  `requirements.txt` but in none of the published extras.
+- `skl_nbsvm_train_script.py`, `skl_sgdlinear_train_script.py` and `optuna_search_script.py` search
+  hyperparameters with Optuna: `pip install "nlplay[tuning]"`.
 - The end of each script records the output of a reference run (accuracy, best epoch, training time, hardware),
   to compare a run against.
