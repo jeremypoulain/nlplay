@@ -54,6 +54,30 @@ class PrefixCleaner:
         return self.prefix + text
 
 
+class SlottedPrefixer:
+    """Keeps its configuration in __slots__ and cleans through a bound method."""
+
+    __slots__ = ("prefix",)
+
+    def __init__(self, prefix):
+        self.prefix = prefix
+
+    def clean(self, text):
+        return self.prefix + text
+
+
+class PrivateSlotCleaner:
+    """A callable instance whose configuration is a private (name-mangled) slot."""
+
+    __slots__ = ("__prefix",)
+
+    def __init__(self, prefix):
+        self.__prefix = prefix
+
+    def __call__(self, text):
+        return self.__prefix + text
+
+
 FAIL_CLEANER = {"fail": False}
 
 
@@ -176,11 +200,15 @@ def test_preprocess_csv_distinguishes_factory_cleaner_configurations(tmp_path):
     for cleaner_a, cleaner_b in (
         (functools.partial(prefix_cleaner, prefix="a:"), functools.partial(prefix_cleaner, prefix="b:")),
         (PrefixCleaner("a:"), PrefixCleaner("b:")),
+        (SlottedPrefixer("a:").clean, SlottedPrefixer("b:").clean),
+        (PrivateSlotCleaner("a:"), PrivateSlotCleaner("b:")),
     ):
         out = preprocess_csv(src, cleaner_a, text_col=0, ncore=1, cache_dir=cache_dir)
         assert pd.read_csv(out)["text"].tolist() == ["a:hello"]
         out = preprocess_csv(src, cleaner_b, text_col=0, ncore=1, cache_dir=cache_dir)
         assert pd.read_csv(out)["text"].tolist() == ["b:hello"]
+        # The same configuration again is a cache hit.
+        assert preprocess_csv(src, cleaner_b, text_col=0, ncore=1, cache_dir=cache_dir) == out
 
     # A configuration that cannot be identified stably (an object with a default repr) is never
     # reused: every call cleans afresh into its own file, with the correct output.

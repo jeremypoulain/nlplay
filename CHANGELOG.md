@@ -76,7 +76,8 @@ First public release on PyPI.
   dimension of a headerless file is inferred from its trailing numeric fields, or supplied with
   `dim=`/`expected_dim=` when a token ends in a numeric word.
 - Preprocessed-csv cache keys include a factory-made cleaner's bound configuration (closure
-  values, defaults, `functools.partial` arguments or callable state); a configuration that cannot
+  values, defaults, `functools.partial` arguments, or the state of a callable instance or of a bound method's
+  owner, `__slots__` included); a configuration that cannot
   be identified stably is cleaned afresh instead of reusing another configuration's cached file.
   A function captured by the cleaner is identified by its qualified name, plus its code for a
   lambda or nested function, not by the values that function itself captures.

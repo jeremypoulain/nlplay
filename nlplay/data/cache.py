@@ -843,6 +843,9 @@ def _callable_config_parts(func):
         state = getattr(self_obj, "__dict__", None)
         if isinstance(state, dict):
             add("self_state", state)
+        self_slots = _slot_values(self_obj)
+        if self_slots:
+            add("self_slots", self_slots)
     if not (
         inspect.isfunction(func) or inspect.ismethod(func) or inspect.isbuiltin(func)
         or isinstance(func, functools.partial)
@@ -853,17 +856,34 @@ def _callable_config_parts(func):
             add("state", vars(func))
         except TypeError:
             pass
-        slot_values = {}
-        for owner in type(func).__mro__:
-            slots = owner.__dict__.get("__slots__") or ()
-            if isinstance(slots, str):
-                slots = (slots,)
-            for slot in slots:
-                if hasattr(func, slot):
-                    slot_values[slot] = getattr(func, slot)
+        slot_values = _slot_values(func)
         if slot_values:
             add("slots", slot_values)
     return parts, identifiable
+
+
+def _slot_values(obj):
+    """
+    Read the values an object stores in ``__slots__``, along its whole class hierarchy.
+    Private slots (``__name``) are stored under their mangled name (``_Class__name``) and are
+    read under it. Slots left unset are skipped.
+    """
+    values = {}
+    for owner in type(obj).__mro__:
+        slots = owner.__dict__.get("__slots__") or ()
+        if isinstance(slots, str):
+            slots = (slots,)
+        for slot in slots:
+            if slot in ("__dict__", "__weakref__"):
+                continue
+            name = slot
+            if slot.startswith("__") and not slot.endswith("__"):
+                name = f"_{owner.__name__.lstrip('_')}{slot}"
+            try:
+                values[f"{owner.__qualname__}.{name}"] = getattr(obj, name)
+            except AttributeError:
+                continue
+    return values
 
 
 def _func_signature(func):
