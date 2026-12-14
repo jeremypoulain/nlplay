@@ -1,0 +1,50 @@
+# yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
+# CodeRabbit pull-request reviews, see https://docs.coderabbit.ai/reference/configuration
+language: en-US
+
+reviews:
+  # chill: balanced feedback; "assertive" adds nitpicks, "quiet" keeps only the important ones
+  profile: chill
+  request_changes_workflow: false
+  high_level_summary: true
+  poem: false
+  auto_review:
+    enabled: true
+    drafts: false
+    base_branches:
+      - master
+  path_filters:
+    - "!assets/**"
+    - "!**/*.svg"
+  path_instructions:
+    - path: "nlplay/**/*.{cu,cpp}"
+      instructions: >-
+        The CUDA and C++ kernels are compiled just in time and must keep building and running on
+        a GTX 1080 (sm_61, CUDA 12.x, C++17): no sm_70+ only intrinsics, no C++20. Optimizations for
+        recent GPUs must be opt-in or no-ops on older ones. Check uninitialized buffers
+        (new_empty / torch::empty) are fully written by the kernel, padding steps included.
+    - path: "nlplay/**/*.py"
+      instructions: >-
+        Library code published on PyPI: log through module loggers (logging.getLogger(__name__)),
+        never configure the root logger or print. Optional dependencies (the hf, tuning, fasttext,
+        sru extras) must not be imported at module scope; use the existing lazy loaders and name the
+        extra to install in the ImportError. Recent-GPU features (bf16, TF32, torch.compile, flash
+        attention) must stay optional so the code runs on a GTX 1080. Dataset generators return the
+        Partitions(train, val, test); the validation set must never come from the test set.
+    - path: "tests/**/*.py"
+      instructions: >-
+        Tests run on CPU in CI with the dev, hf and tuning extras (pytest -m "not gpu and not native_build").
+        Tests needing a GPU or compiling an extension carry the gpu / native_build markers; tests needing
+        an optional package skip when it is missing.
+    - path: "scripts/**/*.py"
+      instructions: >-
+        Example training scripts. Each ends with a comment giving the reference result and the hardware
+        it was measured on; flag a change of defaults that leaves that comment stale.
+  tools:
+    ruff:
+      enabled: true
+    actionlint:
+      enabled: true
+
+chat:
+  auto_reply: true

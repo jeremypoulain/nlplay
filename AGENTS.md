@@ -1,0 +1,66 @@
+# Repository instructions
+
+nlplay is a Python library (published on PyPI) of text classification models: scikit-learn estimators, PyTorch
+classifiers with a shared trainer, SRU/SRU++ C++ and CUDA kernels compiled just in time, dataset and word-vector
+downloads. `scripts/` holds runnable training examples on IMDB, `tests/` the pytest suite.
+
+## Commands
+
+- Install for development: `pip install -e ".[dev,hf,tuning]"` (CPU PyTorch is enough for the CI subset).
+- CI test subset, run it before finishing a change: `pytest -m "not gpu and not native_build" -n 4`
+- Full suite, on a machine with a CUDA GPU, ninja and the CUDA toolkit: `pytest -n 4`
+- One file or test: `pytest tests/test_trainer.py -k accumulation`
+- Lint, must pass: `ruff check nlplay tests scripts` (configuration in `pyproject.toml`)
+- Package check before a release: `python -m build` then `twine check --strict dist/*`
+- Building the SRU kernels for an older GPU needs `CUDA_HOME` set to the toolkit and
+  `TORCH_CUDA_ARCH_LIST` to its architecture, for example `6.1` for a GTX 1080.
+
+## Hardware compatibility
+
+- Everything must keep running on a GTX 1080 (compute capability 6.1, no bfloat16, no tensor cores) and on CPU.
+- Features of recent GPUs (bf16, TF32, `torch.compile`, flash attention, sm_70+ intrinsics) are opt-in or fall
+  back silently. The CUDA and C++ sources stay C++17.
+- Kernels that allocate with `new_empty` / `torch::empty` must write every element, padding steps included;
+  `tests/test_sru.py` poisons the CUDA cache to catch unwritten outputs.
+
+## Python imports
+
+- Keep imports at module scope. Do not place imports inside functions, methods, fixtures, or tests merely to limit
+  their apparent scope.
+- A deferred import is acceptable only when eager import would change required behavior, such as loading an optional
+  dependency or compiling a native extension during test collection. Use the existing lazy loaders
+  (`_huggingface_hub` in `nlplay/data/cache.py`, `_tokenizers`, `_fasttext`, `_optuna`, the SRU `_lazy_load_*`
+  functions, `nlplay.utils.lazy_exports` for package re-exports) and document the reason when it is not obvious.
+- An optional dependency missing at call time raises an `ImportError` naming the extra to install, for example
+  `pip install "nlplay[hf]"`.
+- Group imports as standard library, third-party packages, and local project modules.
+
+## Library conventions
+
+- Log through a module logger, `logger = logging.getLogger(__name__)`. The library never calls
+  `logging.basicConfig` and never prints; scripts configure logging themselves.
+- Partitions always come in the order train, val, test: `DSManager.get_partition_paths()` and every dataset
+  generator's `from_csv` / `from_numpy` return `nlplay.data.Partitions(train, val, test)`, with `None` for a
+  partition that was not given. Arguments naming val and test partitions are keyword-only.
+- The validation set comes from the training data (`val_size`) or a provided validation file, never from the test
+  set. Vectorizers, tokenizers and label encoders are fitted on the training part only.
+- Vocabulary ids must be deterministic: never number tokens by iterating a `set` or by hash order.
+- Datasets are pinned in `nlplay/config/cache_config.yml` (Hugging Face commit `revision`, optional `sha256`); a new
+  dataset entry gets a pinned revision.
+- User-visible behavior changes go in `CHANGELOG.md` under the unreleased version.
+
+## Tests
+
+- Apply the same module-scope import rule to test code.
+- Tests for lazy-loading behavior should exercise the public or internal lazy-loader boundary instead of importing the
+  deferred implementation directly.
+- Mark tests that need a CUDA GPU with `@pytest.mark.gpu` and those that compile an extension with
+  `@pytest.mark.native_build`; skip, rather than fail, when an optional package (tokenizers, pyarrow, fasttext) is
+  missing.
+- Tests never download: use the fakes in the existing tests (for example `_fake_hub` in `tests/test_cache.py`).
+
+## Scripts
+
+- Each training script ends with a comment giving its reference test result and the hardware it was measured on.
+  When a change of defaults moves that result, rerun the script and update the comment; keep the previous recipe and
+  its result in a short comment when the defaults change.
