@@ -9,7 +9,9 @@ version = "0.1.0"
 description = "NLP toolbox: text classification, sentiment analysis, sentence embeddings and question answering with scikit-learn and PyTorch"
 readme = "readme.md"
 requires-python = ">=3.10"
-license = "MIT"
+# nlplay is MIT; bundled adaptations keep their own licenses (NOTICE, texts in LICENSES/)
+license = "MIT AND Apache-2.0 AND BSD-2-Clause"
+license-files = ["LICENSE", "NOTICE", "LICENSES/*.txt"]
 authors = [{ name = "Jeremy Poulain" }]
 keywords = ["nlp", "text-classification", "pytorch", "scikit-learn", "sentence-embedding"]
 classifiers = [

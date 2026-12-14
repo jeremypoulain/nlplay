@@ -46,6 +46,11 @@ First public release on PyPI.
 - Dataset refreshes publish all partitions together. Unversioned 20 Newsgroups caches are rebuilt using the original label-first column order.
 - Calibration updates the checkpoint from the current run and replaces any previous calibration state.
 - Embedding Atlas notebook widgets only write a Parquet file when an output path is supplied.
+- Saving a plot (`LRFinder.plot`, `plot_reliability_diagram`) works on Matplotlib 3.8 and 3.9, which the
+  package accepts, instead of raising a `TypeError`.
+- The license texts of the bundled third-party code (Apache-2.0, BSD-2-Clause and MIT projects listed in
+  `NOTICE`) ship in `LICENSES/` with every distribution, and the package license is declared as
+  `MIT AND Apache-2.0 AND BSD-2-Clause`.
 - Word-vector downloads are checked against a pinned sha256, and the GloVe archives are read from a fixed
   Hugging Face commit: a file changed upstream is refused instead of cached.
 

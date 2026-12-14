@@ -1,6 +1,7 @@
 import matplotlib
 import matplotlib.pyplot as plt
 import pytest
+from matplotlib.figure import Figure
 
 from nlplay.utils.plotting import plot_axes
 
@@ -35,6 +36,13 @@ def test_several_axes(tmp_path):
         assert len(axes) == 2
         axes[1].plot([0, 1], [0, 1])
     assert (tmp_path / "plot.png").stat().st_size > 0
+
+
+def test_axes_of_a_subfigure_save_the_root_figure(tmp_path):
+    ax = Figure().subfigures(1, 2)[1].subplots()
+    with plot_axes(ax=ax, output_path=str(tmp_path / "plot.png")):
+        ax.plot([0, 1], [0, 1])
+    assert (tmp_path / "plot.png").read_bytes()[:4] == b"\x89PNG"
 
 
 def test_shown_figures_are_closed(pyplot_agg, monkeypatch):
