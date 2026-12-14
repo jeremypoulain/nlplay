@@ -1,5 +1,6 @@
 import copy
 import sys
+import warnings
 
 import pytest
 import torch
@@ -557,6 +558,73 @@ def test_sru_cuda_kernel_build_failure_is_actionable(monkeypatch):
         sf._lazy_load_cuda_kernel()
     # The root cause, e.g. ninja missing from the PATH, is part of the message and not only of the chain
     assert "Cause: ModuleNotFoundError" in str(raised.value)
+
+
+def test_sru_cuda_fallback_warns_once_and_caches_the_build_failure(monkeypatch):
+    monkeypatch.delenv("NLPLAY_SRU_PYTHON", raising=False)
+    monkeypatch.setattr(sf, "SRU_GPU_kernel", None)
+    monkeypatch.setattr(sf, "_cuda_kernel_error", None)
+    monkeypatch.setitem(sys.modules, "nlplay.models.pytorch.classifiers.sru.cuda_functional", None)
+    with pytest.warns(RuntimeWarning, match="falls back to its pure-PyTorch recurrence"):
+        assert sf._cuda_kernel_or_fallback() is None
+    # The failed build is neither retried nor reported again
+    monkeypatch.setattr(sf, "_lazy_load_cuda_kernel", lambda: pytest.fail("the build was retried"))
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        assert sf._cuda_kernel_or_fallback() is None
+
+
+def test_sru_cuda_fallback_can_be_forced(monkeypatch):
+    monkeypatch.setenv("NLPLAY_SRU_PYTHON", "1")
+    monkeypatch.setattr(sf, "_lazy_load_cuda_kernel", lambda: pytest.fail("the kernel was loaded"))
+    assert sf._cuda_kernel_or_fallback() is None
+
+
+def test_sru_python_path_never_runs_the_cpu_kernel_on_another_device(monkeypatch):
+    # The C++ kernel reads host memory: tensors of another device (meta here, CUDA in the fallback) take the loop
+    monkeypatch.setattr(sf, "_lazy_load_cpu_kernel", lambda: pytest.fail("the CPU kernel was used"))
+    args = sru_compute_inputs(True, False, True, False, 3, True, torch.float32, device="meta")
+    with torch.no_grad():
+        h, c = sf.SRU_Compute_CPU.apply(*args)
+    assert h.shape == (6, 3, 8) and c.shape == (3, 8)
+
+
+def test_sru_python_path_returns_a_2d_state_for_a_single_step(monkeypatch):
+    monkeypatch.setattr(sf, "SRU_CPU_kernel", False)
+    args = sru_compute_inputs(False, False, False, False, 3, True, torch.float64, length=1)
+    h_seq, c_seq = sf.SRU_Compute_CPU.apply(*args)
+    step_args = list(args)
+    step_args[0], step_args[1] = args[0][0], args[1][0]
+    h_step, c_step = sf.SRU_Compute_CPU.apply(*step_args)
+    assert h_step.shape == (3, 4)
+    torch.testing.assert_close(h_step, h_seq[0])
+    torch.testing.assert_close(c_step, c_seq)
+
+
+@pytest.mark.gpu
+@pytest.mark.skipif(cuda_extension_unavailable, reason="CUDA toolkit and GPU required")
+@pytest.mark.parametrize("model_cls", [SRUClassifier, SRUppClassifier])
+def test_sru_cuda_fallback_matches_the_kernel(monkeypatch, model_cls):
+    torch.manual_seed(0)
+    model = model_cls(2, 50, 16, hidden_size=16, num_layers=2).cuda().double()
+    x = torch.randint(1, 50, (4, 12), device="cuda")
+    x[0, 9:] = 0  # padding
+
+    def run():
+        torch.manual_seed(1)  # same dropout masks in both runs
+        model.zero_grad()
+        logits = model(x)
+        logits.sum().backward()
+        return logits.detach(), [p.grad.clone() for p in model.parameters() if p.grad is not None]
+
+    monkeypatch.delenv("NLPLAY_SRU_PYTHON", raising=False)
+    kernel_logits, kernel_grads = run()
+    monkeypatch.setenv("NLPLAY_SRU_PYTHON", "1")
+    fallback_logits, fallback_grads = run()
+    torch.testing.assert_close(fallback_logits, kernel_logits)
+    assert len(fallback_grads) == len(kernel_grads)
+    for fallback_grad, kernel_grad in zip(fallback_grads, kernel_grads):
+        torch.testing.assert_close(fallback_grad, kernel_grad)
 
 
 @pytest.mark.gpu

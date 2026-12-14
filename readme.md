@@ -182,8 +182,9 @@ pip install -e . --no-deps   # nlplay itself, editable, its dependencies came wi
 
 The wheel is pure Python: the SRU native kernels (`sru_cpu_impl.cpp`, `sru_cuda_kernel.cu`) are compiled on first
 use, which needs `ninja` (`pip install "nlplay[sru]"`, and its executable on the `PATH`) and a C++ compiler, plus the CUDA toolkit matching your PyTorch
-build for GPU execution. Without `ninja` the CPU kernel silently falls back to the slower pure-Python
-implementation; on GPU there is no fallback.
+build for GPU execution. Without them SRU still runs, on a pure-PyTorch loop over the time steps: silently for CPU
+inference, with one warning on GPU, where that loop is about 100x slower than the kernel (see the SRU
+[README](https://github.com/jeremypoulain/nlplay/blob/master/nlplay/models/pytorch/classifiers/sru/README.md)).
 
 `pip install torch` installs the default CUDA build of PyTorch, which may not support your GPU. Pick the wheel matching
 your GPU generation from the [PyTorch install page](https://pytorch.org/get-started/locally/), for example:
