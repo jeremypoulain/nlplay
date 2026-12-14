@@ -13,7 +13,11 @@ requires-python = ">=3.10"
 license = "MIT AND Apache-2.0 AND BSD-2-Clause"
 license-files = ["LICENSE", "NOTICE", "LICENSES/*.txt"]
 authors = [{ name = "Jeremy Poulain" }]
-keywords = ["nlp", "text-classification", "pytorch", "scikit-learn", "sentence-embedding"]
+keywords = [
+    "nlp", "text-classification", "sentiment-analysis", "pytorch", "scikit-learn", "sentence-embeddings",
+    "fasttext", "textcnn", "nbsvm", "sru", "mingru", "modernbert", "word-embeddings", "glove",
+    "natural-language-inference", "calibration", "deep-learning", "machine-learning",
+]
 classifiers = [
     "Development Status :: 3 - Alpha",
     "Intended Audience :: Developers",
