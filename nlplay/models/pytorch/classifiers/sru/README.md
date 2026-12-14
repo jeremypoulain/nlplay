@@ -19,7 +19,7 @@ first use) silently falls back to the much slower pure-Python implementation.
 ## GPU fallback without the CUDA toolkit
 
 When the CUDA kernel cannot be built (no `nvcc`, no toolkit headers matching `torch.version.cuda`, or no `ninja`), SRU
-and SRU++ warn once, with the build error, and run the recurrence with the pure-PyTorch loop of the CPU path on the
+and SRU++ log a warning once, with the build error, and run the recurrence with the pure-PyTorch loop of the CPU path on the
 GPU instead. Results and gradients are the same as with the kernel, but it is about 100x slower: a training step of
 `scripts/sru_train_script.py` (batch 32, 400 tokens, hidden size 192, 3 layers) takes about 11 ms with the kernel and
 1.25 s with the loop on a GTX 1080, so one IMDB epoch goes from seconds to about 15 minutes. It is meant for inference

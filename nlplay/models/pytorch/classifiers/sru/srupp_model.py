@@ -4,7 +4,7 @@ Authors  : Tao Lei
 Papers   : https://arxiv.org/abs/2102.12459
 Source   : https://github.com/asappresearch/sru (branch 3.0.0-dev)
 Devices  : CUDA runs a compiled kernel (built on first use, needs nvcc and ninja, see README.md here; without them
-           a much slower pure-PyTorch loop runs on the GPU, with a warning). On CPU,
+           a much slower pure-PyTorch loop runs on the GPU, with a warning logged once). On CPU,
            inference without gradients uses a compiled C++ kernel, but training (grad enabled) always runs the
            pure-Python loop over the time steps, far slower: train SRU models on a GPU.
 """
@@ -74,6 +74,8 @@ class SRUppAttention(nn.Module):
         layer_norm: bool = True,
     ):
         super().__init__()
+        if num_heads <= 0:
+            raise ValueError(f"num_heads must be positive, got {num_heads}")
         if proj_features % num_heads != 0:
             raise ValueError(f"proj_features ({proj_features}) must be divisible by num_heads ({num_heads})")
         self.proj_features = proj_features
@@ -153,6 +155,11 @@ class SRUpp(nn.Module):
         weight_c_init: float = 1.0,
     ):
         super().__init__()
+        if num_heads <= 0:
+            raise ValueError(f"num_heads must be positive, got {num_heads}")
+        if attention_every_n_layers <= 0:
+            raise ValueError(
+                f"attention_every_n_layers must be positive, got {attention_every_n_layers}")
         self.output_size = hidden_size * 2 if bidirectional else hidden_size
         self.rnn_lst = nn.ModuleList()
         for i in range(num_layers):
@@ -261,7 +268,7 @@ class SRUppClassifier(nn.Module):
         :param x: token ids of shape (batch, seq_len), pre or post padded.
         :returns: logits of shape (batch, num_classes).
         """
-        mask = padding_mask(x, self.padding_idx)
+        mask = padding_mask(x, self.embedding.padding_idx)
         emb = self.drop(self.embedding(x))
 
         # SRU works on (seq_len, batch, features) and expects True on padding positions
