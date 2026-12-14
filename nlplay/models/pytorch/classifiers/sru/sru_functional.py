@@ -1,9 +1,12 @@
 import os
 import copy
+import logging
 import warnings
 import math
 import torch
 import torch.nn as nn
+
+logger = logging.getLogger(__name__)
 
 SRU_CPU_kernel = None
 SRU_GPU_kernel = None
@@ -69,10 +72,9 @@ def _cuda_kernel_or_fallback():
         return _lazy_load_cuda_kernel()
     except RuntimeError as error:
         _cuda_kernel_error = error
-        warnings.warn(
-            f"{error}\nSRU falls back to its pure-PyTorch recurrence on the GPU: same results, much slower.",
-            RuntimeWarning,
-            stacklevel=3,
+        logger.warning(
+            "%s\nSRU falls back to its pure-PyTorch recurrence on the GPU: same results, much slower.",
+            error,
         )
         return None
 
@@ -133,7 +135,7 @@ class SRU_Compute_CPU():
                 cpu_forward = sru_cpu_impl.cpu_bi_forward if bidirectional else \
                               sru_cpu_impl.cpu_forward
                 mask_pad_ = torch.BoolTensor() if mask_pad is None else mask_pad.to(torch.bool).contiguous()
-                return cpu_forward(
+                h, c = cpu_forward(
                     u.contiguous(),
                     x.contiguous(),
                     weight_c.contiguous(),
@@ -149,6 +151,9 @@ class SRU_Compute_CPU():
                     scale_x.item() if scale_x is not None else 1.0,
                     is_custom
                 )
+                # A single step (2-D input) gives a 2-D h, as the Python path below does; the kernel
+                # always returns the length axis, which an explicitly 3-D one-step input keeps
+                return (h[0] if x.dim() == 2 else h), c
             else:
                 warnings.warn("Running SRU on CPU with grad_enabled=True. Are you sure?")
         else:
@@ -235,9 +240,10 @@ class SRU_Compute_CPU():
                 h[t, :, di, :] = h_t
 
             c_final.append(c_t.view(batch, d))
-        # A single step (2-D input) gives a 2-D h, as the CUDA kernel does
-        h = h.view(length, batch, -1) if x.dim() == 3 else h.view(batch, -1)
-        return h, torch.stack(c_final, dim=1).view(batch, -1)
+        # A single step (2-D input) gives a 2-D h, as the CUDA kernel does. The width is known, not
+        # inferred, so an empty batch (batch=0) reshapes instead of being ambiguous for view(-1).
+        h = h.view(length, batch, bidir * d) if x.dim() == 3 else h.view(batch, bidir * d)
+        return h, torch.stack(c_final, dim=1).view(batch, bidir * d)
 
 
 class SRUCell(nn.Module):

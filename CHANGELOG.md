@@ -22,7 +22,7 @@ First public release on PyPI.
   partitions (class balance, lengths, vocabulary and OOV rate, leakage, warnings, optional length histogram).
 - Error analysis: `nlplay.experiments` prediction tables from cross-validation with confusion, length and
   truncation diagnostics, cleanlab label-quality scoring, and Embedding Atlas exploration (optional `nlplay[explore]`).
-- SRU and SRU++ run on a GPU without the CUDA toolkit: when the kernel cannot be built they warn once and use a
+- SRU and SRU++ run on a GPU without the CUDA toolkit: when the kernel cannot be built they log a warning once and use a
   pure-PyTorch recurrence, with the same results but about 100x slower (`NLPLAY_SRU_PYTHON=1` forces it).
 
 ### Conventions
@@ -54,6 +54,13 @@ First public release on PyPI.
   `MIT AND Apache-2.0 AND BSD-2-Clause`.
 - Word-vector downloads are checked against a pinned sha256, and the GloVe archives are read from a fixed
   Hugging Face commit: a file changed upstream is refused instead of cached.
+- SRU/SRU++: a failed CUDA kernel build is logged once through the module logger instead of warned, so
+  `-W error::RuntimeWarning` no longer breaks the first forward before the pure-PyTorch fallback. The native CPU
+  kernel now returns a 2-D `(batch, hidden)` state for a 2-D single-step input, like the Python path, and the
+  Python path reshapes an empty batch with its known width instead of failing on `view(-1)`.
+- SRU++ rejects nonpositive `num_heads` and `attention_every_n_layers` with a `ValueError` naming the argument
+  instead of a `ZeroDivisionError`, and its classifier masks the padding token the embedding actually uses
+  (for example token `vocabulary_size - 1` for `padding_idx=-1`).
 
 ### Coming from the GitHub code
 

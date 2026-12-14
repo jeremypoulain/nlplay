@@ -1,4 +1,5 @@
 import copy
+import logging
 import sys
 import warnings
 
@@ -83,6 +84,7 @@ def test_sru_cpu_kernel_matches_python(monkeypatch, dtype, bidirectional, custom
 
 
 @pytest.mark.gpu
+@pytest.mark.native_build
 @pytest.mark.skipif(cuda_extension_unavailable, reason="CUDA toolkit and GPU required")
 @pytest.mark.parametrize("dropout", [False, True])
 @pytest.mark.parametrize("bidirectional,custom,pad,k,has_skip_term", SRU_KERNEL_CASES)
@@ -132,6 +134,7 @@ def _run_cuda_compute(args, differentiable, grad_seed=1):
 
 
 @pytest.mark.gpu
+@pytest.mark.native_build
 @pytest.mark.skipif(cuda_extension_unavailable, reason="CUDA toolkit and GPU required")
 @pytest.mark.parametrize("bidirectional,custom,pad,k,has_skip_term", SRU_KERNEL_CASES)
 def test_sru_cuda_writes_every_output_of_padded_steps(bidirectional, custom, pad, k, has_skip_term):
@@ -151,6 +154,7 @@ def test_sru_cuda_writes_every_output_of_padded_steps(bidirectional, custom, pad
 
 
 @pytest.mark.gpu
+@pytest.mark.native_build
 @pytest.mark.skipif(cuda_extension_unavailable, reason="CUDA toolkit and GPU required")
 @pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
 @pytest.mark.parametrize("bidirectional,custom,pad,k,has_skip_term", SRU_KERNEL_CASES)
@@ -184,6 +188,7 @@ def test_sru_cuda_reads_reduced_precision_u_like_its_float_cast(bidirectional, c
 
 
 @pytest.mark.gpu
+@pytest.mark.native_build
 @pytest.mark.skipif(cuda_extension_unavailable, reason="CUDA toolkit and GPU required")
 def test_sru_cuda_rejects_mixed_dtypes_other_than_autocast():
     args = sru_compute_inputs(False, False, False, False, 3, True, torch.float32, device="cuda")
@@ -215,6 +220,7 @@ def test_sru_cpu_kernel_native_opt_in(monkeypatch, env_value, expected_name, nat
 
 
 @pytest.mark.gpu
+@pytest.mark.native_build
 @pytest.mark.skipif(cuda_extension_unavailable, reason="CUDA toolkit and GPU required")
 @pytest.mark.parametrize("dtype", [torch.float32, torch.float16])
 @pytest.mark.parametrize("bidirectional,custom,pad,k,has_skip_term", SRU_KERNEL_CASES)
@@ -229,6 +235,7 @@ def test_sru_cuda_inference_matches_autograd_forward(bidirectional, custom, pad,
 
 
 @pytest.mark.gpu
+@pytest.mark.native_build
 @pytest.mark.skipif(cuda_extension_unavailable, reason="CUDA toolkit and GPU required")
 def test_sru_cell_uses_cuda_inference_only_without_grad(monkeypatch):
     SRU_Compute_GPU = sf._lazy_load_cuda_kernel()
@@ -254,7 +261,8 @@ def tokens(batch=4, seq_len=12, vocab=50, seed=0):
     return torch.randint(1, vocab, (batch, seq_len), generator=g)
 
 
-def test_sru_cell_runs_on_cpu():
+def test_sru_cell_runs_on_cpu(monkeypatch):
+    monkeypatch.setattr(sf, "SRU_CPU_kernel", False)
     torch.manual_seed(0)
     cell = sf.SRUCell(8, 8, dropout=0.2)
     x = torch.randn(5, 3, 8, requires_grad=True)
@@ -264,7 +272,8 @@ def test_sru_cell_runs_on_cpu():
     assert x.grad is not None and torch.isfinite(x.grad).all()
 
 
-def test_cpu_dropout_matches_cuda_kernel_formula():
+def test_cpu_dropout_matches_cuda_kernel_formula(monkeypatch):
+    monkeypatch.setattr(sf, "SRU_CPU_kernel", False)
     # One step from c0 = 0: c = (1 - f) u0 and h = x + (c - x) * mask * r, as in sru_cuda_kernel.cu
     torch.manual_seed(0)
     d, batch = 4, 2
@@ -283,7 +292,8 @@ def test_cpu_dropout_matches_cuda_kernel_formula():
     torch.testing.assert_close(h[0], expected)
 
 
-def test_bidirectional_final_state_is_per_sample():
+def test_bidirectional_final_state_is_per_sample(monkeypatch):
+    monkeypatch.setattr(sf, "SRU_CPU_kernel", False)
     # The final state of a sample must not depend on the other samples of the batch
     torch.manual_seed(0)
     cell = sf.SRUCell(6, 3, bidirectional=True)
@@ -295,6 +305,7 @@ def test_bidirectional_final_state_is_per_sample():
 
 
 @pytest.mark.gpu
+@pytest.mark.native_build
 @pytest.mark.skipif(cuda_extension_unavailable, reason="CUDA toolkit and GPU required")
 @pytest.mark.parametrize(
     "input_size,hidden_size,bidirectional,use_tanh,has_skip_term",
@@ -307,6 +318,7 @@ def test_bidirectional_final_state_is_per_sample():
 def test_sru_cuda_matches_cpu_forward_and_backward(
     input_size, hidden_size, bidirectional, use_tanh, has_skip_term
 ):
+    assert sf._cuda_kernel_or_fallback() is not None  # compiled kernel, not the GPU Python-loop fallback
     torch.manual_seed(0)
     cpu_cell = sf.SRUCell(
         input_size,
@@ -339,9 +351,11 @@ def test_sru_cuda_matches_cpu_forward_and_backward(
 
 
 @pytest.mark.gpu
+@pytest.mark.native_build
 @pytest.mark.skipif(cuda_extension_unavailable, reason="CUDA toolkit and GPU required")
 @pytest.mark.parametrize("bidirectional", [False, True])
 def test_sru_cuda_launches_on_current_stream(bidirectional):
+    assert sf._cuda_kernel_or_fallback() is not None  # compiled kernel, not the GPU Python-loop fallback
     # A CUDA graph only records work issued to the capturing stream: kernels launched on the
     # default stream would run once during capture and be missing from replay.
     torch.manual_seed(0)
@@ -385,6 +399,7 @@ def test_sru_cuda_launches_on_current_stream(bidirectional):
 
 
 @pytest.mark.gpu
+@pytest.mark.native_build
 @pytest.mark.skipif(cuda_extension_unavailable, reason="CUDA toolkit and GPU required")
 @pytest.mark.parametrize(
     "dtype,atol,rtol",
@@ -392,6 +407,7 @@ def test_sru_cuda_launches_on_current_stream(bidirectional):
 )
 @pytest.mark.parametrize("bidirectional", [False, True])
 def test_sru_cuda_reduced_precision_matches_float(bidirectional, dtype, atol, rtol):
+    assert sf._cuda_kernel_or_fallback() is not None  # compiled kernel, not the GPU Python-loop fallback
     torch.manual_seed(0)
     float_cell = sf.SRUCell(8, 8, bidirectional=bidirectional, use_tanh=True).cuda()
     low_cell = copy.deepcopy(float_cell).to(dtype)
@@ -413,8 +429,10 @@ def test_sru_cuda_reduced_precision_matches_float(bidirectional, dtype, atol, rt
 
 
 @pytest.mark.gpu
+@pytest.mark.native_build
 @pytest.mark.skipif(cuda_extension_unavailable, reason="CUDA toolkit and GPU required")
 def test_sru_cuda_empty_batch():
+    assert sf._cuda_kernel_or_fallback() is not None  # compiled kernel, not the GPU Python-loop fallback
     cell = sf.SRUCell(8, 8, bidirectional=True).cuda()
     input_ = torch.randn(5, 0, 8, device="cuda", requires_grad=True)
     h, c = cell(input_)
@@ -433,7 +451,8 @@ def test_srupp_layer_layout():
 
 @pytest.mark.parametrize("bidirectional", [False, True])
 @pytest.mark.parametrize("pooling", ["mean", "max", "mean_max"])
-def test_srupp_classifier_shapes_and_grads(bidirectional, pooling):
+def test_srupp_classifier_shapes_and_grads(monkeypatch, bidirectional, pooling):
+    monkeypatch.setattr(sf, "SRU_CPU_kernel", False)
     torch.manual_seed(0)
     model = SRUppClassifier(3, 50, 16, hidden_size=8, proj_size=8, num_heads=2,
                             bidirectional=bidirectional, pooling=pooling)
@@ -446,7 +465,8 @@ def test_srupp_classifier_shapes_and_grads(bidirectional, pooling):
 
 @pytest.mark.parametrize("grad_enabled", [True, False])
 @pytest.mark.parametrize("side", ["pre", "post"])
-def test_srupp_ignores_padding(grad_enabled, side):
+def test_srupp_ignores_padding(monkeypatch, grad_enabled, side):
+    monkeypatch.setattr(sf, "SRU_CPU_kernel", False)
     torch.manual_seed(0)
     model = SRUppClassifier(2, 50, 16, hidden_size=8, proj_size=8).eval()
     with torch.no_grad():
@@ -455,12 +475,28 @@ def test_srupp_ignores_padding(grad_enabled, side):
     x = tokens()
     pad = torch.zeros(4, 7, dtype=torch.long)
     padded = torch.cat([pad, x], 1) if side == "pre" else torch.cat([x, pad], 1)
-    # grad_enabled False goes through the C++ CPU kernel when it compiles
+    # The C++ CPU kernel is stubbed out above: both grad modes run the Python loop here (native
+    # inference is covered by the native_build kernel tests)
     with torch.set_grad_enabled(grad_enabled):
         torch.testing.assert_close(model(x), model(padded))
 
 
-def test_srupp_fully_padded_text_is_finite():
+@pytest.mark.parametrize("side", ["pre", "post"])
+def test_srupp_negative_padding_idx_ignores_padding(monkeypatch, side):
+    monkeypatch.setattr(sf, "SRU_CPU_kernel", False)
+    torch.manual_seed(0)
+    # padding_idx=-1: nn.Embedding uses token 49 (vocabulary_size - 1) as the padding token
+    model = SRUppClassifier(2, 50, 16, hidden_size=8, proj_size=8, padding_idx=-1).eval()
+    assert model.embedding.padding_idx == 49
+    x = tokens()
+    pad = torch.full((4, 7), 49, dtype=torch.long)
+    padded = torch.cat([pad, x], 1) if side == "pre" else torch.cat([x, pad], 1)
+    with torch.no_grad():
+        torch.testing.assert_close(model(x), model(padded))
+
+
+def test_srupp_fully_padded_text_is_finite(monkeypatch):
+    monkeypatch.setattr(sf, "SRU_CPU_kernel", False)
     model = SRUppClassifier(2, 50, 16, hidden_size=8, proj_size=8)
     x = tokens()
     x[1] = 0
@@ -475,13 +511,25 @@ def test_srupp_invalid_arguments():
         SRUppClassifier(2, 50, 16, pooling="last")
     with pytest.raises(ValueError):
         SRUppAttention(8, 24, 6, num_heads=4)
+    with pytest.raises(ValueError, match="num_heads"):
+        SRUppAttention(8, 24, 6, num_heads=0)
+    with pytest.raises(ValueError, match="num_heads"):
+        SRUpp(16, 8, 4, num_heads=0)
+    with pytest.raises(ValueError, match="attention_every_n_layers"):
+        SRUpp(16, 8, 4, attention_every_n_layers=0)
+    with pytest.raises(ValueError, match="num_heads"):
+        SRUppClassifier(2, 50, 16, num_heads=0)
+    with pytest.raises(ValueError, match="attention_every_n_layers"):
+        SRUppClassifier(2, 50, 16, attention_every_n_layers=0)
 
 
 @pytest.mark.gpu
+@pytest.mark.native_build
 @pytest.mark.skipif(cuda_extension_unavailable, reason="CUDA toolkit and GPU required")
 @pytest.mark.parametrize("bidirectional", [False, True])
 @pytest.mark.parametrize("attention_every_n_layers", [1, 2])
 def test_srupp_cuda_matches_cpu(bidirectional, attention_every_n_layers):
+    assert sf._cuda_kernel_or_fallback() is not None  # compiled kernel, not the GPU Python-loop fallback
     torch.manual_seed(0)
     cpu_model = SRUppClassifier(3, 50, 16, hidden_size=8, proj_size=4, num_layers=3, num_heads=2,
                                 attention_every_n_layers=attention_every_n_layers,
@@ -524,7 +572,8 @@ def test_last_token_state():
 
 
 @pytest.mark.parametrize("side", ["pre", "post"])
-def test_sru_classifier_ignores_padding(side):
+def test_sru_classifier_ignores_padding(monkeypatch, side):
+    monkeypatch.setattr(sf, "SRU_CPU_kernel", False)
     torch.manual_seed(0)
     model = SRUClassifier(3, 50, 16, hidden_size=8).eval()
     x = tokens()
@@ -560,18 +609,24 @@ def test_sru_cuda_kernel_build_failure_is_actionable(monkeypatch):
     assert "Cause: ModuleNotFoundError" in str(raised.value)
 
 
-def test_sru_cuda_fallback_warns_once_and_caches_the_build_failure(monkeypatch):
+def test_sru_cuda_fallback_logs_once_and_caches_the_build_failure(monkeypatch, caplog):
     monkeypatch.delenv("NLPLAY_SRU_PYTHON", raising=False)
     monkeypatch.setattr(sf, "SRU_GPU_kernel", None)
     monkeypatch.setattr(sf, "_cuda_kernel_error", None)
     monkeypatch.setitem(sys.modules, "nlplay.models.pytorch.classifiers.sru.cuda_functional", None)
-    with pytest.warns(RuntimeWarning, match="falls back to its pure-PyTorch recurrence"):
-        assert sf._cuda_kernel_or_fallback() is None
+    # Logged, not warned: with warnings as errors the first call must still return None and reach the loop
+    with caplog.at_level(logging.WARNING, logger=sf.__name__):
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            assert sf._cuda_kernel_or_fallback() is None
+    assert "falls back to its pure-PyTorch recurrence" in caplog.text
     # The failed build is neither retried nor reported again
     monkeypatch.setattr(sf, "_lazy_load_cuda_kernel", lambda: pytest.fail("the build was retried"))
+    caplog.clear()
     with warnings.catch_warnings():
         warnings.simplefilter("error")
         assert sf._cuda_kernel_or_fallback() is None
+    assert "falls back to its pure-PyTorch recurrence" not in caplog.text
 
 
 def test_sru_cuda_fallback_can_be_forced(monkeypatch):
@@ -601,7 +656,42 @@ def test_sru_python_path_returns_a_2d_state_for_a_single_step(monkeypatch):
     torch.testing.assert_close(c_step, c_seq)
 
 
+@pytest.mark.native_build
+@pytest.mark.filterwarnings("ignore:.*kernel for SRU CPU inference was not loaded")
+def test_sru_cpu_kernel_returns_a_2d_state_for_a_single_step(monkeypatch):
+    kernel = sf._lazy_load_cpu_kernel()
+    if not kernel:
+        pytest.skip("SRU CPU kernel could not be compiled")
+    args = sru_compute_inputs(False, False, False, False, 3, True, torch.float64, length=1)
+    step_args = list(args)
+    step_args[0], step_args[1] = args[0][0], args[1][0]
+    with torch.no_grad():
+        monkeypatch.setattr(sf, "SRU_CPU_kernel", False)
+        expected_h, expected_c = sf.SRU_Compute_CPU.apply(*step_args)
+        monkeypatch.setattr(sf, "SRU_CPU_kernel", kernel)
+        actual_h, actual_c = sf.SRU_Compute_CPU.apply(*step_args)
+        seq_h, seq_c = sf.SRU_Compute_CPU.apply(*args)
+    assert actual_h.shape == (3, 4)  # 2-D input: no length axis, as the Python path
+    assert seq_h.shape == (1, 3, 4)  # explicitly 3-D one-step input keeps it
+    torch.testing.assert_close(actual_h, expected_h)
+    torch.testing.assert_close(actual_c, expected_c)
+    torch.testing.assert_close(seq_h[0], expected_h)
+    torch.testing.assert_close(seq_c, expected_c)
+
+
+@pytest.mark.parametrize("bidirectional", [False, True])
+def test_sru_python_path_empty_batch(monkeypatch, bidirectional):
+    monkeypatch.setattr(sf, "SRU_CPU_kernel", False)
+    args = sru_compute_inputs(bidirectional, False, False, False, 3, True, torch.float64, length=5, batch=0)
+    with torch.no_grad():
+        h, c = sf.SRU_Compute_CPU.apply(*args)
+    width = 8 if bidirectional else 4
+    assert h.shape == (5, 0, width)
+    assert c.shape == (0, width)
+
+
 @pytest.mark.gpu
+@pytest.mark.native_build
 @pytest.mark.skipif(cuda_extension_unavailable, reason="CUDA toolkit and GPU required")
 @pytest.mark.parametrize("model_cls", [SRUClassifier, SRUppClassifier])
 def test_sru_cuda_fallback_matches_the_kernel(monkeypatch, model_cls):
@@ -618,8 +708,13 @@ def test_sru_cuda_fallback_matches_the_kernel(monkeypatch, model_cls):
         return logits.detach(), [p.grad.clone() for p in model.parameters() if p.grad is not None]
 
     monkeypatch.delenv("NLPLAY_SRU_PYTHON", raising=False)
+    monkeypatch.setattr(sf, "_cuda_kernel_error", None)
+    # Require a real native load: a failed build must fail here, not silently compare fallback with itself
+    assert sf._lazy_load_cuda_kernel() is not None
+    assert sf._cuda_kernel_or_fallback() is not None
     kernel_logits, kernel_grads = run()
     monkeypatch.setenv("NLPLAY_SRU_PYTHON", "1")
+    assert sf._cuda_kernel_or_fallback() is None
     fallback_logits, fallback_grads = run()
     torch.testing.assert_close(fallback_logits, kernel_logits)
     assert len(fallback_grads) == len(kernel_grads)
@@ -628,9 +723,11 @@ def test_sru_cuda_fallback_matches_the_kernel(monkeypatch, model_cls):
 
 
 @pytest.mark.gpu
+@pytest.mark.native_build
 @pytest.mark.skipif(cuda_extension_unavailable, reason="CUDA toolkit and GPU required")
 @pytest.mark.parametrize("model_cls", [SRUClassifier, SRUppClassifier])
 def test_sru_trains_under_autocast(model_cls):
+    assert sf._cuda_kernel_or_fallback() is not None  # compiled kernel, not the GPU Python-loop fallback
     # bfloat16 on GPUs that support it, float16 otherwise (e.g. Pascal): the recurrence runs in float32
     dtype = torch.bfloat16 if torch.cuda.is_bf16_supported(including_emulation=False) else torch.float16
     torch.manual_seed(0)
