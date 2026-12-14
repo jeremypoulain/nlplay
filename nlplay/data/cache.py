@@ -753,21 +753,29 @@ def _stable_config_repr(value, _seen=None, _depth=0):
         return None
     _seen.add(id(value))
     try:
+        if isinstance(value, (dict, list, tuple, set, frozenset)):
+            # A subclass renders with its type; one carrying instance state beyond its items is
+            # not identified by them.
+            exact = type(value) in (dict, list, tuple, set, frozenset)
+            if not exact and getattr(value, "__dict__", None):
+                return None
+            prefix = "" if exact else f"{type(value).__module__}.{type(value).__qualname__}"
         if isinstance(value, dict):
             items = []
-            for key in sorted(value, key=lambda item: _stable_config_repr(item, set(_seen), _depth + 1) or ""):
+            # Insertion order is part of the configuration: a cleaner may apply its items in order.
+            for key in value:
                 key_text = _stable_config_repr(key, set(_seen), _depth + 1)
                 value_text = _stable_config_repr(value[key], set(_seen), _depth + 1)
                 if key_text is None or value_text is None:
                     return None
                 items.append(f"{key_text}: {value_text}")
-            return "{" + ", ".join(items) + "}"
+            return prefix + "{" + ", ".join(items) + "}"
         if isinstance(value, (list, tuple)):
             items = [_stable_config_repr(item, set(_seen), _depth + 1) for item in value]
             if any(item is None for item in items):
                 return None
             opening, closing = ("[", "]") if isinstance(value, list) else ("(", ")")
-            return opening + ", ".join(items) + closing
+            return prefix + opening + ", ".join(items) + closing
         if isinstance(value, (set, frozenset)):
             items = sorted(
                 text for text in (_stable_config_repr(item, set(_seen), _depth + 1) for item in value)
@@ -775,7 +783,8 @@ def _stable_config_repr(value, _seen=None, _depth=0):
             )
             if len(items) != len(value):
                 return None
-            return "{" + ", ".join(items) + "}"
+            # Tagged, so that set(), frozenset() and {} differ
+            return (prefix or type(value).__name__) + "({" + ", ".join(items) + "})"
         text = repr(value)
     finally:
         _seen.discard(id(value))
