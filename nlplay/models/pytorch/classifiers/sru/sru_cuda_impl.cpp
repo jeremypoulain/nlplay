@@ -5,6 +5,7 @@
 void sru_cuda_forward(
         torch::Tensor & h,
         torch::Tensor & c,
+        torch::Tensor & c_final,
         const torch::Tensor & U,
         const torch::Tensor & x,
         const torch::Tensor & weight_c,
@@ -27,6 +28,7 @@ void sru_cuda_forward(
 void sru_cuda_bi_forward(
         torch::Tensor & h,
         torch::Tensor & c,
+        torch::Tensor & c_final,
         const torch::Tensor & U,
         const torch::Tensor & x,
         const torch::Tensor & weight_c,
@@ -92,17 +94,11 @@ void sru_cuda_bi_backward(
         const int64_t skip_type,
         const int64_t is_custom);
 
-/* Implementation starts here */
-
-// NOTE: AT_ASSERT has become AT_CHECK on master after 0.4.
-#define CHECK_CUDA(x) AT_ASSERTM(x.type().is_cuda(), #x " must be a CUDA tensor")
-#define CHECK_CONTIGUOUS(x) AT_ASSERTM(x.is_contiguous(), #x " must be contiguous")
-#define CHECK_INPUT(x) CHECK_CUDA(x); CHECK_CONTIGUOUS(x)
-
 //  unidirectional forward()
 void sru_forward(
         torch::Tensor & h,
         torch::Tensor & c,
+        torch::Tensor & c_final,
         const torch::Tensor & U,
         const torch::Tensor & x,
         const torch::Tensor & weight_c,
@@ -121,6 +117,7 @@ void sru_forward(
     sru_cuda_forward(
         h,
         c,
+        c_final,
         U,
         x,
         weight_c,
@@ -141,6 +138,7 @@ void sru_forward(
 void sru_bi_forward(
         torch::Tensor & h,
         torch::Tensor & c,
+        torch::Tensor & c_final,
         const torch::Tensor & U,
         const torch::Tensor & x,
         const torch::Tensor & weight_c,
@@ -159,6 +157,7 @@ void sru_bi_forward(
     sru_cuda_bi_forward(
         h,
         c,
+        c_final,
         U,
         x,
         weight_c,
