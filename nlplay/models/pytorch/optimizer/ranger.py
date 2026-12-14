@@ -52,7 +52,7 @@ class Ranger(Optimizer):
 
         # prep defaults and init torch.optim base
         defaults = dict(lr=lr, alpha=alpha, k=k, step_counter=0, betas=betas, N_sma_threshhold=N_sma_threshhold,
-                        eps=eps, weight_decay=weight_decay)
+                        eps=eps, weight_decay=weight_decay, use_gc=use_gc, gc_conv_only=gc_conv_only)
         super().__init__(params, defaults)
 
         # adjustable threshold
@@ -63,33 +63,21 @@ class Ranger(Optimizer):
         self.alpha = alpha
         self.k = k
 
-        # radam buffer for state
-        self.radam_buffer = [[None, None, None] for ind in range(10)]
-
         # gc on or off
         self.use_gc = use_gc
 
         # level of gradient centralization
         self.gc_gradient_threshold = 3 if gc_conv_only else 1
 
-        print(f"Ranger optimizer loaded. \nGradient Centralization usage = {self.use_gc}")
-        if self.use_gc and self.gc_gradient_threshold == 1:
-            print(f"GC applied to both conv and fc layers")
-        elif self.use_gc and self.gc_gradient_threshold == 3:
-            print(f"GC applied to conv layers only")
 
     def __setstate__(self, state):
-        print("set state called")
         super(Ranger, self).__setstate__(state)
 
     def step(self, closure=None):
         loss = None
-        # note - below is commented out b/c I have other work that passes back the loss as a float,
-        # and thus not a callable closure.
-        # Uncomment if you need to use the actual closure...
-
-        # if closure is not None:
-        # loss = closure()
+        if closure is not None:
+            with torch.enable_grad():
+                loss = closure()
 
         # Evaluate averages and grad, update param tensors
         for group in self.param_groups:
@@ -127,43 +115,37 @@ class Ranger(Optimizer):
                 beta1, beta2 = group['betas']
 
                 # GC operation for Conv layers and FC layers
-                if grad.dim() > self.gc_gradient_threshold:
-                    grad.add_(-grad.mean(dim=tuple(range(1, grad.dim())), keepdim=True))
+                threshold = 3 if group.get("gc_conv_only", self.gc_gradient_threshold == 3) else 1
+                if group.get("use_gc", self.use_gc) and grad.dim() > threshold:
+                    grad = grad - grad.mean(dim=tuple(range(1, grad.dim())), keepdim=True)
 
                 state['step'] += 1
 
                 # compute variance mov avg
-                exp_avg_sq.mul_(beta2).addcmul_(1 - beta2, grad, grad)
+                exp_avg_sq.mul_(beta2).addcmul_(grad, grad, value=1 - beta2)
                 # compute mean moving avg
-                exp_avg.mul_(beta1).add_(1 - beta1, grad)
+                exp_avg.mul_(beta1).add_(grad, alpha=1 - beta1)
 
-                buffered = self.radam_buffer[int(state['step'] % 10)]
-
-                if state['step'] == buffered[0]:
-                    N_sma, step_size = buffered[1], buffered[2]
+                beta2_t = beta2 ** state['step']
+                N_sma_max = 2 / (1 - beta2) - 1
+                N_sma = N_sma_max - 2 * state['step'] * beta2_t / (1 - beta2_t)
+                if N_sma > group['N_sma_threshhold']:
+                    step_size = math.sqrt(
+                        (1 - beta2_t) * (N_sma - 4) / (N_sma_max - 4)
+                        * (N_sma - 2) / N_sma * N_sma_max / (N_sma_max - 2)
+                    ) / (1 - beta1 ** state['step'])
                 else:
-                    buffered[0] = state['step']
-                    beta2_t = beta2 ** state['step']
-                    N_sma_max = 2 / (1 - beta2) - 1
-                    N_sma = N_sma_max - 2 * state['step'] * beta2_t / (1 - beta2_t)
-                    buffered[1] = N_sma
-                    if N_sma > self.N_sma_threshhold:
-                        step_size = math.sqrt(
-                            (1 - beta2_t) * (N_sma - 4) / (N_sma_max - 4) * (N_sma - 2) / N_sma * N_sma_max / (
-                                        N_sma_max - 2)) / (1 - beta1 ** state['step'])
-                    else:
-                        step_size = 1.0 / (1 - beta1 ** state['step'])
-                    buffered[2] = step_size
+                    step_size = 1.0 / (1 - beta1 ** state['step'])
 
                 if group['weight_decay'] != 0:
-                    p_data_fp32.add_(-group['weight_decay'] * group['lr'], p_data_fp32)
+                    p_data_fp32.add_(p_data_fp32, alpha=-group['weight_decay'] * group['lr'])
 
                 # apply lr
-                if N_sma > self.N_sma_threshhold:
+                if N_sma > group['N_sma_threshhold']:
                     denom = exp_avg_sq.sqrt().add_(group['eps'])
-                    p_data_fp32.addcdiv_(-step_size * group['lr'], exp_avg, denom)
+                    p_data_fp32.addcdiv_(exp_avg, denom, value=-step_size * group['lr'])
                 else:
-                    p_data_fp32.add_(-step_size * group['lr'], exp_avg)
+                    p_data_fp32.add_(exp_avg, alpha=-step_size * group['lr'])
 
                 p.data.copy_(p_data_fp32)
 
@@ -171,7 +153,7 @@ class Ranger(Optimizer):
                 # we do it at the param level instead of group level
                 if state['step'] % group['k'] == 0:
                     slow_p = state['slow_buffer']  # get access to slow param tensor
-                    slow_p.add_(self.alpha, p.data - slow_p)  # (fast weights - slow weights) * alpha
+                    slow_p.add_(p.data - slow_p, alpha=group['alpha'])  # (fast weights - slow weights) * alpha
                     p.data.copy_(slow_p)  # copy interpolated weights to RAdam param tensor
 
         return loss
