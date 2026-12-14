@@ -364,6 +364,14 @@ def test_fasttext_optimizer_weight_decay_is_dense_only_for_sparse_sgd():
     optimizer.step()
 
 
+@pytest.mark.parametrize("optimizer", ["sgd", "adagrad"])
+def test_fasttext_optimizer_without_weight_decay_keeps_one_group(optimizer):
+    # The layout of checkpoints saved before the dense-only decay groups
+    model = HashedFastText(20, 3, 8, sparse=True, fasttext_init=False)
+    opt, _ = fasttext_optimizer(model, lr=0.01, total_steps=10, optimizer=optimizer)
+    assert len(opt.param_groups) == 1
+
+
 def test_fasttext_optimizer_rejects_sparse_adam_with_dense_parameters():
     model = HashedFastText(20, 3, 8, sparse=True, fasttext_init=False)
     with pytest.raises(ValueError, match="SparseAdam only supports sparse"):

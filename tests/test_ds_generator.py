@@ -192,6 +192,22 @@ def test_exam_checkpoint_distinguishes_a_partial_cleaner_from_an_absent_one(tmp_
     torch.testing.assert_close(predictor.encode(texts), encoded)
 
 
+def _strip_two(text, marker, count):
+    return text.split(marker, count)[-1]
+
+
+def test_exam_partial_cleaner_identity_ignores_keyword_order(tmp_path):
+    ds, _, _, _ = _headerless_ds(tmp_path)
+    model = _tiny_exam(ds).eval()
+    checkpoint_path = tmp_path / "checkpoint_EXAM.pt"
+    save_exam_checkpoint(checkpoint_path, model, ds.vectorizer,
+                         raw_preprocess_func=functools.partial(_strip_two, marker=" | ", count=1))
+    load_exam_checkpoint(checkpoint_path, raw_preprocess_func=functools.partial(_strip_two, count=1, marker=" | "))
+    with pytest.raises(ValueError, match="raw_preprocess_func"):
+        load_exam_checkpoint(checkpoint_path,
+                             raw_preprocess_func=functools.partial(_strip_two, count=1, marker=" >> "))
+
+
 def test_exam_dynamic_batches_keep_logits_and_only_embed_batch_width(tmp_path):
     ds, train, _, _ = _headerless_ds(tmp_path, ds_type="SequenceDataset")
     model = _tiny_exam(ds).eval()

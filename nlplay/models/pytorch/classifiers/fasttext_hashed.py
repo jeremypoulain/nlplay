@@ -269,6 +269,9 @@ def fasttext_optimizer(
         )
     if not sparse_params:
         optimizers = [optimizer_cls(dense_params, lr=lr, **optimizer_kwargs)]
+    elif issubclass(optimizer_cls, sparse_ok_cls) and not optimizer_kwargs.get("weight_decay"):
+        # One group without weight decay, the layout of existing checkpoints
+        optimizers = [optimizer_cls(sparse_params + dense_params, lr=lr, **optimizer_kwargs)]
     elif issubclass(optimizer_cls, sparse_ok_cls):
         # Weight decay is dense only: decay would also try to add the dense decay term to sparse rows
         group_kwargs = dict(optimizer_kwargs)

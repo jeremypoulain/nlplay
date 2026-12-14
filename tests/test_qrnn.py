@@ -157,6 +157,22 @@ def test_layer_excludes_interior_padding_and_keeps_alignment():
     torch.testing.assert_close(h[:, :, 2], compact_h[:, :, 1])
 
 
+@pytest.mark.parametrize("pooling", ["f", "fo", "ifo"])
+def test_layer_padding_positions_carry_the_previous_real_state(pooling):
+    torch.manual_seed(0)
+    layer = QRNNLayer(6, 5, kernel_size=2, pooling=pooling).eval()
+    x = torch.randn(2, 6, 4)
+    mask = torch.tensor([[False, True, False, True], [True, True, False, False]])
+    with torch.no_grad():
+        h, c = layer(x, mask)
+    for states in (h,) if c is None else (h, c):
+        # Leading padding has no previous real token: a zero state
+        torch.testing.assert_close(states[0, :, 0], torch.zeros(5))
+        torch.testing.assert_close(states[0, :, 2], states[0, :, 1])
+        torch.testing.assert_close(states[1, :, 2], states[1, :, 1])
+        torch.testing.assert_close(states[1, :, 3], states[1, :, 1])
+
+
 def test_scan_methods_train_the_same():
     torch.manual_seed(0)
     x = torch.randint(0, 50, (4, 12))
