@@ -57,8 +57,9 @@ class QRNNLayer(nn.Module):
         """
         :param x: inputs of shape (batch, input_size, seq_len).
         :param mask: boolean mask of shape (batch, seq_len), True for real tokens. Masked positions are
-            excluded from the convolution (compacted to the end) and the returned states are scattered
-            back to their original positions; the scan state passes through padding unchanged.
+            excluded from the convolution (compacted to the end) and the returned states are put back at
+            their original positions; a padding position carries the state of the previous real token (zero
+            before the first one).
         :returns: (h, c) of shape (batch, hidden_size, seq_len), c is None for f pooling.
         """
         if mask is not None and x.size(2) > 0:
@@ -66,10 +67,12 @@ class QRNNLayer(nn.Module):
             # padding, whatever the padding side. States are put back at their original positions below.
             order = torch.argsort((~mask).long(), dim=1, stable=True)
             x = x.gather(2, order.unsqueeze(1).expand(-1, x.size(1), -1))
+            # The k-th real token lands at compacted position k, so each original position reads the
+            # state of the last real token at or before it (-1: none yet, a zero state)
+            source = mask.long().cumsum(1) - 1
             mask = mask.gather(1, order)
-            inverse = torch.argsort(order, dim=1)
         else:
-            inverse = None
+            source = None
         # Causal padding so that the convolution at step t only sees steps <= t
         x_padded = F.pad(x, (self.kernel_size - 1, 0))
 
@@ -94,14 +97,17 @@ class QRNNLayer(nn.Module):
             b = (1 - f) * z
         c = masked_affine_scan(f, b, mask, method=self.scan)
         if self.pooling == "f":
-            h = c.transpose(1, 2)
-            return (h.gather(2, inverse.unsqueeze(1).expand_as(h)) if inverse is not None else h), None
+            return self._restore(c.transpose(1, 2), source), None
         h = self.sigmoid(gates[2]).transpose(1, 2) * c
-        h, c = h.transpose(1, 2), c.transpose(1, 2)
-        if inverse is not None:
-            expanded = inverse.unsqueeze(1).expand_as(h)
-            h, c = h.gather(2, expanded), c.gather(2, expanded)
-        return h, c
+        return self._restore(h.transpose(1, 2), source), self._restore(c.transpose(1, 2), source)
+
+    @staticmethod
+    def _restore(states, source):
+        # (batch, hidden, seq_len) compacted states back at their original positions, see forward
+        if source is None:
+            return states
+        index = source.clamp(min=0).unsqueeze(1).expand_as(states)
+        return states.gather(2, index).masked_fill((source < 0).unsqueeze(1), 0.0)
 
 
 class QRNN(nn.Module):

@@ -128,9 +128,11 @@ def _cleaner_identity(cleaner):
         return qualname
     func = getattr(cleaner, "func", None)
     if func is not None and hasattr(cleaner, "args"):
-        # functools.partial: identify it by its wrapped callable and arguments
+        # functools.partial: identify it by its wrapped callable and arguments, keywords sorted so that
+        # partials differing only by keyword order get the same identity
         name = getattr(func, "__qualname__", type(func).__name__)
-        return f"partial:{name}:{getattr(cleaner, 'args', ())!r}:{getattr(cleaner, 'keywords', None)!r}"
+        keywords = dict(sorted((getattr(cleaner, "keywords", None) or {}).items()))
+        return f"partial:{name}:{getattr(cleaner, 'args', ())!r}:{keywords!r}"
     return f"<unidentifiable callable: {type(cleaner).__qualname__}>"
 
 
