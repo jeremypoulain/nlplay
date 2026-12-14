@@ -1,4 +1,8 @@
+import random
+import warnings
+
 import numpy as np
+import torch
 import torch.nn as nn
 import torch.nn.functional as F
 from nlplay.models.pytorch.activations import *
@@ -6,54 +10,135 @@ from nlplay.utils.utils import human_readable_size
 
 
 def set_seed(seed: int = 123):
+    random.seed(seed)
     np.random.seed(seed)
     torch.manual_seed(seed)
-    torch.cuda.manual_seed(seed)
+
+
+def label_classes(labels):
+    """Keep ordered training labels with a portable NumPy dtype."""
+    classes = np.unique(labels)
+    if not len(classes):
+        raise ValueError("The training split must contain at least one label")
+    return np.asarray(classes.tolist()) if classes.dtype.kind == "O" else classes
+
+
+def encode_labels(labels, classes):
+    """Map labels to consecutive class IDs using only the training classes."""
+    if not np.isin(labels, classes).all():
+        raise ValueError("Every label must be present in the training split")
+    return np.searchsorted(classes, labels)
+
+
+def class_weights(labels, num_classes: int | None = None, method: str = "balanced", beta: float = 0.999):
+    """
+    Per class loss weights against class imbalance, for the weight argument of nn.CrossEntropyLoss, FocalLoss,
+    MultiClassHingeLoss or OneVsRestLoss (multiclass).
+    :param labels: class index of each training example, e.g. the encoded labels of a dataset.
+    :param num_classes: number of classes, max(labels) + 1 by default.
+    :param method: "balanced": n / (num_classes * count), the scikit-learn class_weight="balanced" formula.
+        "effective": (1 - beta) / (1 - beta^count) normalized to sum to num_classes, the class-balanced weights of
+        Cui et al. 2019 (https://arxiv.org/abs/1901.05555), milder than "balanced" for very rare classes.
+    :param beta: "effective" only, in [0, 1): 0 gives equal weights, values near 1 approach "balanced".
+    :returns: float32 tensor of shape (num_classes,), 0 for the classes without examples.
+    """
+    labels = torch.as_tensor(np.asarray(labels)).reshape(-1).long()
+    if labels.numel() == 0:
+        raise ValueError("class_weights needs at least one label")
+    if labels.min() < 0:
+        raise ValueError("labels must be class indices >= 0")
+    num_classes = int(labels.max()) + 1 if num_classes is None else num_classes
+    if labels.max() >= num_classes:
+        raise ValueError(f"labels must be smaller than num_classes ({num_classes})")
+    counts = torch.bincount(labels, minlength=num_classes).double()
+    present = counts > 0
+    if method == "balanced":
+        weights = torch.where(present, labels.numel() / (num_classes * counts.clamp(min=1)), 0.0)
+    elif method == "effective":
+        if not 0.0 <= beta < 1.0:
+            raise ValueError("beta must be in [0, 1)")
+        weights = torch.where(present, (1.0 - beta) / (1.0 - beta ** counts.clamp(min=1)), 0.0)
+        weights = weights * num_classes / weights.sum()
+    else:
+        raise ValueError(f"method must be 'balanced' or 'effective', got {method!r}")
+    return weights.float()
+
+
+def move_to_device(inputs, device):
+    """Move tensors and tensor containers while retaining named tuple types."""
+    if isinstance(inputs, dict):
+        return {key: move_to_device(value, device) for key, value in inputs.items()}
+    if isinstance(inputs, tuple):
+        values = tuple(move_to_device(value, device) for value in inputs)
+        return type(inputs)(*values) if hasattr(inputs, "_fields") else values
+    if isinstance(inputs, list):
+        return [move_to_device(value, device) for value in inputs]
+    return inputs.to(device) if hasattr(inputs, "to") else inputs
+
+
+ACTIVATIONS = {
+    "relu": nn.ReLU,
+    "relu6": nn.ReLU6,
+    "prelu": nn.PReLU,
+    "elu": nn.ELU,
+    "gelu": nn.GELU,
+    "selu": nn.SELU,
+    "leakyrelu": nn.LeakyReLU,
+    "sigmoid": nn.Sigmoid,
+    "tanh": nn.Tanh,
+    "hardtanh": nn.Hardtanh,
+    "tanhshrink": nn.Tanhshrink,
+    "hardshrink": nn.Hardshrink,
+    "softshrink": nn.Softshrink,
+    "softsign": nn.Softsign,
+    "softplus": nn.Softplus,
+    "mish": Mish,
+    "swish": Swish,
+    "silu": Swish,
+    "hardswish": HardSwish,
+    "squared_relu": SquaredReLU,
+    "ftswishplus": FTSwishPlus,
+    "lightrelu": LightRelu,
+    "trelu": TRelu,
+}
 
 
 def get_activation_func(activation_func_name: str = "relu"):
-    if activation_func_name is "none":
+    if activation_func_name == "none":
         return None
-    elif activation_func_name == "relu":
-        return nn.ReLU()
-    elif activation_func_name == "relu6":
-        return nn.ReLU6()
-    elif activation_func_name == "prelu":
-        return nn.PReLU()
-    elif activation_func_name == "elu":
-        return nn.ELU()
-    elif activation_func_name == "gelu":
-        return nn.GELU()
-    elif activation_func_name == "selu":
-        return nn.SELU()
-    elif activation_func_name == "leakyrelu":
-        return nn.LeakyReLU()
-    elif activation_func_name == "sigmoid":
-        return nn.Sigmoid()
-    elif activation_func_name == "tanh":
-        return nn.Tanh()
-    elif activation_func_name == "hardtanh":
-        return nn.Hardtanh()
-    elif activation_func_name == "tanhshrink":
-        return nn.Tanhshrink()
-    elif activation_func_name == "hardshrink":
-        return nn.Hardshrink()
-    elif activation_func_name == "softshrink":
-        return nn.Softshrink()
-    elif activation_func_name == "softsign":
-        return nn.Softsign()
-    elif activation_func_name == "softplus":
-        return nn.Softplus()
-    elif activation_func_name == "mish":
-        return Mish()
-    elif activation_func_name == "ftswishplus":
-        return FTSwishPlus()
-    elif activation_func_name == "lightrelu":
-        return LightRelu()
-    elif activation_func_name == "trelu":
-        return TRelu()
-    else:
-        raise ValueError("[!] Invalid activation function.")
+    try:
+        # Instantiate on each call, as some activations (e.g. PReLU) have parameters
+        return ACTIVATIONS[activation_func_name]()
+    except KeyError:
+        raise ValueError(f"[!] Invalid activation function: {activation_func_name}") from None
+
+
+def copy_pretrained_vectors(weight: torch.Tensor, pretrained_vec) -> None:
+    """
+    Copy pretrained word vectors into an embedding weight, or a slice of it, after checking the shape.
+    :param weight: embedding weight (vocabulary_size, embedding_size), or the rows to fill.
+    :param pretrained_vec: numpy array, tensor or nested list of the same shape.
+    """
+    vectors = torch.as_tensor(pretrained_vec, dtype=weight.dtype)
+    if vectors.shape != weight.shape:
+        raise ValueError(f"pretrained_vec must have shape {tuple(weight.shape)}, got {tuple(vectors.shape)}")
+    with torch.no_grad():
+        weight.copy_(vectors)
+
+
+def warn_unused_device(device, model_name: str) -> None:
+    """Deprecation of the device argument of models whose weights follow the module device."""
+    if device is not None:
+        warnings.warn(
+            f"{model_name}(device=...) is ignored and deprecated, move the model with .to(device) instead",
+            DeprecationWarning, stacklevel=3,
+        )
+
+
+def get_activation_module(activation_func_name: str = "relu") -> nn.Module:
+    """Activation module of get_activation_func, nn.Identity for "none", for models applying it unconditionally."""
+    activation = get_activation_func(activation_func_name)
+    return nn.Identity() if activation is None else activation
 
 
 def embeddings_to_cosine_similarity_matrix(embedding: torch.Tensor):
@@ -64,10 +149,121 @@ def embeddings_to_cosine_similarity_matrix(embedding: torch.Tensor):
     Source   : https://gist.github.com/dte/e600bb76e72854379f4a306c1873f2c2#file-vectorized_cosine_similarities-py
     """
     dot = embedding @ embedding.t()
-    norm = torch.norm(embedding, 2, 1)
-    x = torch.div(dot, norm)
-    x = torch.div(x, torch.unsqueeze(norm, 0))
-    return x
+    # Zero vectors (e.g. the padding row) get a similarity of 0 instead of NaN
+    norm = torch.norm(embedding, 2, 1).clamp(min=torch.finfo(embedding.dtype).tiny)
+    return dot / norm.unsqueeze(1) / norm.unsqueeze(0)
+
+
+def reset_padding_embedding(embedding: nn.Embedding | nn.EmbeddingBag) -> None:
+    """
+    Zero the padding row, a manual or pretrained init overwrites the zero row set by nn.Embedding.
+    :param embedding: embedding layer, left unchanged if it has no padding_idx.
+    """
+    if embedding.padding_idx is not None:
+        with torch.no_grad():
+            embedding.weight[embedding.padding_idx].zero_()
+
+
+def weight_decay_param_groups(model: nn.Module, weight_decay: float) -> list[dict]:
+    """
+    Optimizer parameter groups with weight decay on the matrices of the linear and convolution layers only:
+    embeddings, norms and biases are not decayed, as decay would pull rare token embeddings and norm gains to 0.
+    :returns: [decayed group, non decayed group], for e.g. torch.optim.AdamW.
+    """
+    embedding_params = {
+        id(p) for m in model.modules() if isinstance(m, (nn.Embedding, nn.EmbeddingBag)) for p in m.parameters()
+    }
+    decay, no_decay = [], []
+    for p in model.parameters():
+        if not p.requires_grad:
+            continue
+        (decay if p.ndim >= 2 and id(p) not in embedding_params else no_decay).append(p)
+    return [{"params": decay, "weight_decay": weight_decay}, {"params": no_decay, "weight_decay": 0.0}]
+
+
+def padding_mask(x: torch.Tensor, padding_idx: int | None) -> torch.Tensor:
+    """
+    :param x: token ids of shape (batch, seq_len).
+    :param padding_idx: padding token id, None if there is no padding.
+    :returns: boolean mask of shape (batch, seq_len), True for real tokens.
+    """
+    if padding_idx is None:
+        return torch.ones_like(x, dtype=torch.bool)
+    return x != padding_idx
+
+
+def compact_padding(x: torch.Tensor, padding_idx: int | None):
+    """Move pad tokens to the end while keeping real tokens in order."""
+    mask = padding_mask(x, padding_idx)
+    if padding_idx is not None:
+        order = torch.argsort((~mask).long(), dim=1, stable=True)
+        x, mask = x.gather(1, order), mask.gather(1, order)
+    return x, mask
+
+
+def masked_mean(x: torch.Tensor, mask: torch.Tensor) -> torch.Tensor:
+    """
+    Mean over real tokens only, so that the padding length does not scale the representation.
+    :param x: features of shape (batch, seq_len, dim).
+    :param mask: boolean mask of shape (batch, seq_len), True for real tokens.
+    :returns: pooled features of shape (batch, dim), zeros for fully padded sequences.
+    """
+    mask = mask.unsqueeze(2).to(x.dtype)
+    return (x * mask).sum(dim=1) / mask.sum(dim=1).clamp(min=1.0)
+
+
+def masked_max(x: torch.Tensor, mask: torch.Tensor) -> torch.Tensor:
+    """
+    Max over real tokens only, so that padding values never win over the real ones.
+    :param x: features of shape (batch, seq_len, dim).
+    :param mask: boolean mask of shape (batch, seq_len), True for real tokens.
+    :returns: pooled features of shape (batch, dim), zeros for fully padded sequences.
+    """
+    pooled = x.masked_fill(~mask.unsqueeze(2), float("-inf")).max(dim=1).values
+    return pooled.masked_fill(~mask.any(dim=1, keepdim=True), 0.0)
+
+
+def last_token_state(x: torch.Tensor, mask: torch.Tensor) -> torch.Tensor:
+    """
+    Features at the last real token of each sequence, whatever the padding side (pre, post or mixed).
+    :param x: features of shape (batch, seq_len, dim).
+    :param mask: boolean mask of shape (batch, seq_len), True for real tokens.
+    :returns: features of shape (batch, dim), zeros for fully padded sequences.
+    """
+    seq_len = mask.size(1)
+    last = seq_len - 1 - mask.flip(1).long().argmax(dim=1)
+    out = x[torch.arange(x.size(0), device=x.device), last]
+    return out.masked_fill(~mask.any(dim=1, keepdim=True), 0.0)
+
+
+def run_packed_rnn(rnn: nn.RNNBase, inputs: torch.Tensor, mask: torch.Tensor):
+    """
+    Run a batch first RNN over the real tokens only, whatever the padding side (pre, post or mixed).
+    The real tokens of each sequence are moved to the front, in order, then packed so that padding
+    never reaches the recurrence nor the final states.
+    :param rnn: batch first nn.RNN, nn.GRU or nn.LSTM.
+    :param inputs: inputs of shape (batch, seq_len, input_size).
+    :param mask: boolean mask of shape (batch, seq_len), True for real tokens.
+    :returns: (outputs of shape (batch, seq_len, hidden * directions) aligned to the front, final hidden
+        states h_n of shape (layers * directions, batch, hidden), mask of the aligned outputs).
+    """
+    seq_len = inputs.size(1)
+    lengths = mask.sum(dim=1)
+    order = torch.argsort((~mask).to(torch.int8), dim=1, stable=True)
+    aligned = inputs.gather(1, order.unsqueeze(2).expand_as(inputs))
+    if seq_len == 0:
+        aligned = F.pad(aligned, (0, 0, 0, 1))
+    # Fully padded sequences run over one dummy step. Suppress its biased hidden state.
+    packed = nn.utils.rnn.pack_padded_sequence(
+        aligned, lengths.clamp(min=1).cpu(), batch_first=True, enforce_sorted=False
+    )
+    packed_out, h_n = rnn(packed)
+    if isinstance(h_n, tuple):
+        h_n = h_n[0]
+    outputs, _ = nn.utils.rnn.pad_packed_sequence(packed_out, batch_first=True, total_length=max(1, seq_len))
+    h_n = h_n.masked_fill(lengths.eq(0)[None, :, None], 0)
+    aligned_mask = torch.arange(seq_len, device=mask.device).unsqueeze(0) < lengths.unsqueeze(1)
+    return outputs[:, :seq_len], h_n, aligned_mask
 
 
 def masked_softmax(vector, mask, dim=-1, memory_efficient=False, mask_fill_value=-1e32):
@@ -87,42 +283,22 @@ def masked_softmax(vector, mask, dim=-1, memory_efficient=False, mask_fill_value
     broadcastable to ``vector's`` shape.  If ``mask`` has fewer dimensions than ``vector``, we will
     unsqueeze on dimension 1 until they match.  If you need a different unsqueezing of your mask,
     do it yourself before passing the mask into this function.
-    If ``memory_efficient`` is set to true, we will simply use a very large negative number for those
-    masked positions so that the probabilities of those positions would be approximately 0.
-    This is not accurate in math, but works for most cases and consumes less memory.
-    In the case that the input vector is completely masked and ``memory_efficient`` is false, this function
-    returns an array of ``0.0``. This behavior may cause ``NaN`` if this is used as the last layer of
-    a model that uses categorical cross-entropy loss. Instead, if ``memory_efficient`` is true, this function
-    will treat every element as equal, and do softmax over equal numbers.
-
-    Args:
-        vector (torch.tensor): The tensor to softmax.
-        mask (torch.tensor): The tensor to indicate which indices are to be masked and not included in the softmax operation.
-        dim (int, optional): The dimension to softmax over.
-                            Defaults to -1.
-        memory_efficient (bool, optional): Whether to use a less precise, but more memory efficient implementation of masked softmax.
-                                            Defaults to False.
-        mask_fill_value ([type], optional): The value to fill masked values with if `memory_efficient` is `True`.
-                                            Defaults to -1e32.
+    Fully masked slices yield zeros by default and a uniform distribution when
+    memory_efficient=True, preserving the original behavior.
 
     Returns:
         torch.tensor: The masked softmaxed output
     """
     if mask is None:
-        result = torch.nn.functional.softmax(vector, dim=dim)
-    else:
-        mask = mask.float()
-        while mask.dim() < vector.dim():
-            mask = mask.unsqueeze(1)
-        if not memory_efficient:
-            # To limit numerical errors from large vector elements outside the mask, we zero these out.
-            result = torch.nn.functional.softmax(vector * mask, dim=dim)
-            result = result * mask
-            result = result / (result.sum(dim=dim, keepdim=True) + 1e-13)
-        else:
-            masked_vector = vector.masked_fill((1 - mask).byte(), mask_fill_value)
-            result = torch.nn.functional.softmax(masked_vector, dim=dim)
-    return result
+        return F.softmax(vector, dim=dim)
+    mask = mask.bool()
+    while mask.dim() < vector.dim():
+        mask = mask.unsqueeze(1)
+    has_tokens = mask.any(dim=dim, keepdim=True)
+    uniform_logit = max(torch.finfo(vector.dtype).min, mask_fill_value) if memory_efficient else 0
+    scores = vector.masked_fill(~mask, float("-inf")).masked_fill(~has_tokens, uniform_logit)
+    probability = F.softmax(scores, dim=dim)
+    return probability if memory_efficient else probability.masked_fill(~mask, 0)
 
 
 def masked_log_softmax(vector, mask, dim=-1):
@@ -184,6 +360,18 @@ def get_gpu_info(device):
     return out
 
 
+def char_token_ids(X, vocab, max_seq: int = 1014):
+    """Encode reversed character sequences, reserving len(vocab) for blank positions."""
+    if max_seq < 0:
+        raise ValueError("max_seq must be nonnegative")
+    blank = len(vocab)
+    ids = np.full((len(X), max_seq), blank, dtype=np.int32)
+    for row, sentence in zip(ids, X):
+        for pos, char in enumerate(reversed(sentence.lower()[-max_seq:]) if max_seq else ()):
+            row[pos] = vocab.get(char, blank)
+    return ids
+
+
 def char_vectorizer(X, vocab, max_seq: int = 1014):
     """
     Function to transform input sentences into a one encoded matrix
@@ -196,25 +384,10 @@ def char_vectorizer(X, vocab, max_seq: int = 1014):
     :return: (nd.array): vectorized sentences
     """
 
-    # TODO - Optimize this code as part of the upcoming Dataset/Vectorizer refactoring
-    vocab_size = len(vocab)
-    output = np.zeros((len(X), max_seq, vocab_size))
-    for i, sentence in enumerate(X):
-        counter = 0
-        sentence_vec = np.zeros((max_seq, vocab_size))
-        chars = list(sentence.lower().replace(" ", ""))
-        for c in chars:
-            if counter >= max_seq:
-                pass
-            else:
-                char_array = np.zeros(vocab_size, dtype=np.int)
-                if c in vocab.keys():
-                    ix = vocab[c]
-                    char_array[ix] = 1
-                sentence_vec[counter, :] = char_array
-                counter += 1
-        output[i, :, :] = sentence_vec
-
+    ids = char_token_ids(X, vocab, max_seq)
+    output = np.zeros((*ids.shape, len(vocab)), dtype=np.float32)
+    rows, positions = np.nonzero(ids != len(vocab))
+    output[rows, positions, ids[rows, positions]] = 1.0
     return output
 
 

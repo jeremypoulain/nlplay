@@ -1,0 +1,289 @@
+import os
+import shutil
+import tarfile
+from pathlib import Path
+from zipfile import ZipFile
+
+import numpy as np
+import pandas as pd
+import pytest
+
+from nlplay.data.cache import (
+    DS,
+    WV,
+    CacheManager,
+    DSManager,
+    WordVectorsManager,
+    _join_text_columns,
+    load_word_vectors,
+    preprocess_csv,
+)
+from nlplay.features.fasttext_features import read_word_vectors
+from nlplay.models.pytorch.pretrained import get_pretrained_vecs
+
+CALLS = []
+
+
+def upper_cleaner(text):
+    CALLS.append(text)
+    return text.upper()
+
+
+def lower_cleaner(text):
+    return text.lower()
+
+
+@pytest.fixture(autouse=True)
+def reset_calls():
+    CALLS.clear()
+
+
+def _write_csv(path, rows, header=None):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    pd.DataFrame(rows, columns=header).to_csv(path, header=header is not None, index=False)
+    return str(path)
+
+
+def test_join_text_columns_keeps_rows_with_missing_fields():
+    df = pd.DataFrame([[1, "title", None, "line\\nbreak"], [2, "only title", None, None]])
+    assert _join_text_columns(df, [1, 2, 3]).tolist() == ["title line break", "only title"]
+
+
+def test_yahoo_reformat_keeps_each_row_text_and_shifts_labels(tmp_path):
+    # train is longer than test: the former reformatting mixed the test answers in
+    # and turned every train row past the test length into NaN
+    train = [[i % 10 + 1, f"title{i}", None if i % 2 else f"content{i}", f"answer{i}"] for i in range(30)]
+    test = [[i % 10 + 1, f"t{i}", f"c{i}", None if i == 0 else f"a{i}"] for i in range(5)]
+    _write_csv(tmp_path / "YAHOO" / "train.csv", train)
+    _write_csv(tmp_path / "YAHOO" / "test.csv", test)
+
+    ds = DSManager(DS.YAHOO.value, cache_dir=tmp_path)
+    ds._apply_post_dl_reformating(DS.YAHOO.value)
+    train_csv, test_csv, _ = ds.get_partition_paths()
+
+    df_train = pd.read_csv(train_csv, header=None)
+    assert df_train.shape == (30, 2) and df_train[1].notna().all()
+    assert df_train.loc[29, 1] == "title29 answer29"
+    assert df_train.loc[4, 1] == "title4 content4 answer4"
+    assert df_train[0].tolist() == [i % 10 for i in range(30)]
+    df_test = pd.read_csv(test_csv, header=None)
+    assert df_test.loc[0, 1] == "t0 c0" and df_test[0].min() == 0
+
+
+def test_yelp_reformat_unescapes_line_breaks(tmp_path):
+    _write_csv(tmp_path / "YELP_POLARITY" / "train.csv", [[1, "good\\nplace"], [2, "bad"]])
+    _write_csv(tmp_path / "YELP_POLARITY" / "test.csv", [[2, "ok\\n"]])
+    ds = DSManager(DS.YELP_POLARITY.value, cache_dir=tmp_path)
+    ds._apply_post_dl_reformating(DS.YELP_POLARITY.value)
+    df = pd.read_csv(ds.get_partition_paths()[0], header=None)
+    assert df.values.tolist() == [[0, "good place"], [1, "bad"]]
+
+
+def test_preprocess_csv_caches_and_invalidates(tmp_path):
+    src = _write_csv(tmp_path / "data" / "train.csv", [["abc", 0], [None, 1]], header=["text", "label"])
+    cache_dir = tmp_path / "cache"
+
+    out = preprocess_csv(src, upper_cleaner, text_col=0, ncore=1, cache_dir=cache_dir)
+    df = pd.read_csv(out)
+    assert list(df.columns) == ["text", "label"] and df["text"][0] == "ABC"
+    # empty documents reach the cleaner as empty strings, not NaN
+    assert CALLS == ["abc", ""]
+
+    CALLS.clear()
+    assert preprocess_csv(src, upper_cleaner, text_col=0, ncore=1, cache_dir=cache_dir) == out
+    assert CALLS == []
+
+    # another function gets its own cached file, the first one is kept
+    other = preprocess_csv(src, lower_cleaner, text_col=0, ncore=1, cache_dir=cache_dir)
+    assert other != out and os.path.exists(out)
+
+    # a changed source rebuilds and drops the stale copy of the same function
+    _write_csv(tmp_path / "data" / "train.csv", [["xyz", 0]], header=["text", "label"])
+    new_out = preprocess_csv(src, upper_cleaner, text_col=0, ncore=1, cache_dir=cache_dir)
+    assert new_out != out and not os.path.exists(out) and not os.path.exists(out + ".json")
+    assert pd.read_csv(new_out)["text"].tolist() == ["XYZ"]
+    assert os.path.exists(other)
+
+    CALLS.clear()
+    preprocess_csv(src, upper_cleaner, text_col=0, ncore=1, cache_dir=cache_dir, force_rebuild=True)
+    assert CALLS == ["xyz"]
+
+
+def test_partition_paths_with_preprocess_func(tmp_path):
+    _write_csv(tmp_path / "IMDB" / "IMDB_train.csv", [["Good", 1]], header=["sentence", "label"])
+    _write_csv(tmp_path / "IMDB" / "IMDB_test.csv", [["Bad", 0]], header=["sentence", "label"])
+    ds = DSManager(DS.IMDB.value, cache_dir=tmp_path)
+
+    train_csv, test_csv, val_csv = ds.get_partition_paths(upper_cleaner, preprocess_ncore=1)
+    assert val_csv is None
+    assert os.path.dirname(train_csv) == str(tmp_path / "preprocessed" / "IMDB")
+    assert pd.read_csv(train_csv).values.tolist() == [["GOOD", 1]]
+    assert pd.read_csv(test_csv).values.tolist() == [["BAD", 0]]
+
+    assert ds.clear_cache() == [str(tmp_path / "preprocessed" / "IMDB")]
+    assert not os.path.exists(train_csv) and os.path.exists(tmp_path / "IMDB" / "IMDB_train.csv")
+
+
+@pytest.mark.parametrize("archive_state", ["missing", "corrupt", "complete"])
+def test_ds_manager_repairs_missing_validation_partition(tmp_path, monkeypatch, archive_state):
+    manager = DSManager(DS.SST2.value, cache_dir=tmp_path / "cache")
+    info = manager._get_ds_info()
+    outputs = [Path(info[f"{split}_file_path"]) for split in ("train", "test", "val")]
+    for path in outputs[:2]:
+        _write_csv(path, [["old", 0]], header=["text", "label"])
+
+    source = tmp_path / "source.tar.gz"
+    with tarfile.open(source, "w:gz") as archive:
+        for path in outputs:
+            fixture = tmp_path / path.name
+            _write_csv(fixture, [[path.stem, 1]], header=["text", "label"])
+            archive.add(fixture, arcname=f"dataset/{path.name}")
+    cached = Path(info["dl_dest_file"])
+    if archive_state == "corrupt":
+        cached.write_bytes(b"interrupted archive")
+    elif archive_state == "complete":
+        shutil.copyfile(source, cached)
+    downloads = []
+
+    def download(file_id, destination, size):
+        downloads.append(file_id)
+        shutil.copyfile(source, destination)
+
+    monkeypatch.setattr("nlplay.data.cache.download_file_from_google_drive", download)
+    assert manager.get_partition_paths() == tuple(map(str, outputs))
+    assert manager.get_partition_paths() == tuple(map(str, outputs))
+    assert downloads == ([] if archive_state == "complete" else [info["dl_url"]])
+    assert pd.read_csv(outputs[2]).values.tolist() == [[outputs[2].stem, 1]]
+    assert not cached.exists()
+
+
+def test_word_vector_manager_extracts_cached_archives_without_mixing_fasttext_variants(tmp_path, monkeypatch):
+    names = (WV.FASTTEXT_ENWIKI_300, WV.FASTTEXT_ENWIKI_SUB_300)
+    paths = []
+
+    def unexpected_download(*args):
+        pytest.fail("valid cached archives must be reused")
+
+    monkeypatch.setattr("nlplay.data.cache.download_from_url", unexpected_download)
+    for variant, name in enumerate(names):
+        manager = WordVectorsManager(name.value, cache_dir=tmp_path)
+        info = manager.get_wv_info()
+        folder = Path(info["wv_folder"])
+        folder.mkdir(exist_ok=True)
+        # Ignore the legacy shared Wiki output, which has no provenance.
+        (folder / info["wv_file_name"]).write_text("legacy", encoding="utf8")
+        archive = folder / info["dl_url"].rsplit("/", 1)[-1]
+        with ZipFile(archive, "w") as fixture:
+            fixture.writestr(f"nested/{info['wv_file_name']}", f"variant {variant}\n")
+        path = Path(manager.get_wv_path())
+        assert path.read_text(encoding="utf8") == f"variant {variant}\n"
+        assert not archive.exists()
+        paths.append(path)
+    assert paths[0] != paths[1]
+    assert paths[0].read_text(encoding="utf8") == "variant 0\n"
+
+
+def test_word_vector_manager_does_not_publish_an_interrupted_download(tmp_path, monkeypatch):
+    manager = WordVectorsManager(WV.FASTTEXT_SIMPLEWIKI_300.value, cache_dir=tmp_path)
+
+    def interrupted(url, destination):
+        destination.write_text("partial", encoding="utf8")
+        raise OSError("download interrupted")
+
+    monkeypatch.setattr("nlplay.data.cache.download_from_url", interrupted)
+    with pytest.raises(OSError, match="download interrupted"):
+        manager.get_wv_path()
+    assert not manager.get_wv_info()["is_downloaded"]
+
+
+GLOVE = "the 0.1 0.2 0.3\nnan 1 2 3\nnew york 4 5 6\nthe 7 8 9\n"
+
+
+def test_load_word_vectors_converts_once(tmp_path):
+    vec_file = tmp_path / "glove.txt"
+    vec_file.write_text(GLOVE, encoding="utf8")
+
+    words, vectors, meta = load_word_vectors(str(vec_file))
+    assert words == ["the", "nan", "new york", "the"]
+    assert vectors.dtype == np.float32 and vectors.shape == (4, 3)
+    np.testing.assert_allclose(vectors[2], [4, 5, 6])
+    values = np.array([[0.1, 0.2, 0.3], [1, 2, 3], [4, 5, 6], [7, 8, 9]])
+    assert meta["dim"] == 3
+    assert meta["mean"] == pytest.approx(values.mean()) and meta["std"] == pytest.approx(values.std())
+    assert all(os.path.exists(tmp_path / f) for f in ("glove.npy", "glove.vocab.txt", "glove.meta.json"))
+
+    # a changed source is converted again
+    vec_file.write_text("a 1 1 1\n", encoding="utf8")
+    words, vectors, _ = load_word_vectors(str(vec_file))
+    assert words == ["a"] and vectors.shape == (1, 3)
+
+
+def test_load_word_vectors_fasttext_header_and_errors(tmp_path):
+    vec_file = tmp_path / "wiki.vec"
+    vec_file.write_text("2 2\nhello 1 2 \n 3 4\nworld 5 6 \n", encoding="utf8")
+    words, vectors, _ = load_word_vectors(str(vec_file))
+    # the header is skipped, as is the line without a word
+    assert words == ["hello", "world"] and vectors.tolist() == [[1, 2], [5, 6]]
+
+    bad_file = tmp_path / "bad.txt"
+    bad_file.write_text("a 1 2\nb 3\n", encoding="utf8")
+    with pytest.raises(ValueError, match="Line 2"):
+        load_word_vectors(str(bad_file))
+
+    empty_file = tmp_path / "empty.txt"
+    empty_file.write_text("", encoding="utf8")
+    with pytest.raises(ValueError, match="No vectors"):
+        load_word_vectors(str(empty_file))
+
+
+def test_read_word_vectors_uses_binary_cache(tmp_path):
+    vec_file = tmp_path / "glove.txt"
+    vec_file.write_text(GLOVE, encoding="utf8")
+    words, vectors = read_word_vectors(str(vec_file))
+    assert words[2] == "new york" and isinstance(vectors, np.ndarray) and vectors.shape == (4, 3)
+    assert os.path.exists(tmp_path / "glove.npy")
+
+
+def test_get_pretrained_vecs(tmp_path):
+    vec_file = tmp_path / "glove.txt"
+    vec_file.write_text(GLOVE, encoding="utf8")
+    vocab = {"<pad>": 0, "the": 1, "missing": 2, "nan": 3}
+
+    matrix = get_pretrained_vecs(str(vec_file), vocab, dim=3)
+    assert matrix.shape == (4, 3)
+    assert (matrix[0] == 0).all()
+    # duplicated words: the last vector wins as with the former pandas reader
+    np.testing.assert_allclose(matrix[1], [7, 8, 9])
+    np.testing.assert_allclose(matrix[3], [1, 2, 3])
+
+    with pytest.raises(ValueError, match="dimension 3"):
+        get_pretrained_vecs(str(vec_file), vocab, dim=300)
+
+
+def test_cache_manager_size_and_clear(tmp_path):
+    (tmp_path / "IMDB").mkdir()
+    (tmp_path / "IMDB" / "train.csv").write_bytes(b"x" * 4096)
+    (tmp_path / "GLOVE").mkdir()
+    (tmp_path / "GLOVE" / "glove.txt").write_bytes(b"x" * 1024)
+    (tmp_path / "GLOVE" / "glove.npy").write_bytes(b"x" * 1024)
+    (tmp_path / "preprocessed" / "IMDB").mkdir(parents=True)
+    (tmp_path / "preprocessed" / "IMDB" / "train.abc.csv").write_bytes(b"x")
+
+    cm = CacheManager(tmp_path)
+    size = cm.size()
+    assert size.set_index("entry")["files"].to_dict() == {"IMDB": 1, "GLOVE": 2, "preprocessed/IMDB": 1}
+    assert size["entry"][0] == "IMDB"
+    assert len(cm.size(detailed=True)) == 4
+
+    assert cm.clear("GLOVE/*.npy", dry_run=True) == [str(tmp_path / "GLOVE" / "glove.npy")]
+    assert os.path.exists(tmp_path / "GLOVE" / "glove.npy")
+    cm.clear("GLOVE/*.npy", "preprocessed")
+    assert not os.path.exists(tmp_path / "GLOVE" / "glove.npy")
+    assert not os.path.exists(tmp_path / "preprocessed")
+    assert os.path.exists(tmp_path / "GLOVE" / "glove.txt")
+
+    with pytest.raises(ValueError):
+        cm.clear()
+    with pytest.raises(ValueError, match="outside"):
+        cm.clear("../*")
+    assert CacheManager(tmp_path / "missing").size().empty
