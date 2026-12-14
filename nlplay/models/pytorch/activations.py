@@ -12,44 +12,44 @@ class Mish(nn.Module):
     Notes    : Applies the mish function element-wise:
                mish(x) = x * tanh(softplus(x)) = x * tanh(ln(1 + exp(x)))"""
 
-    def __init__(self):
-        super().__init__()
-
-    def forward(self, input):
-        return input * torch.tanh(F.softplus(input))
-
-
-def swish(x, inplace: bool = False):
-    return x.mul_(x.sigmoid()) if inplace else x.mul(x.sigmoid())
+    def forward(self, x):
+        return F.mish(x)
 
 
 class Swish(nn.Module):
     """
     Title    : Searching for Activation Functions - 2017
     Authors  : Prajit Ramachandran, Barret Zoph, Quoc V. Le
-    Papers   : https://arxiv.org/abs/1908.08681
-    Source   : https://github.com/rwightman/gen-efficientnet-pytorch/blob/master/geffnet/activations/activations.py
+    Papers   : https://arxiv.org/abs/1710.05941
+    Notes    : Also known as SiLU: swish(x) = x * sigmoid(x)
     """
-    def __init__(self, inplace: bool = False):
-        super(Swish, self).__init__()
-        self.inplace = inplace
 
     def forward(self, x):
-        return swish(x, self.inplace)
-
-
-def hard_swish(x, inplace: bool = False):
-    inner = F.relu6(x + 3.).div_(6.)
-    return x.mul_(inner) if inplace else x.mul(inner)
+        return F.silu(x)
 
 
 class HardSwish(nn.Module):
-    def __init__(self, inplace: bool = False):
-        super(HardSwish, self).__init__()
-        self.inplace = inplace
+    """
+    Title    : Searching for MobileNetV3 - 2019
+    Authors  : Andrew Howard, Mark Sandler, Grace Chu, Liang-Chieh Chen, Bo Chen, Mingxing Tan, et al.
+    Papers   : https://arxiv.org/abs/1905.02244
+    Notes    : hard_swish(x) = x * relu6(x + 3) / 6
+    """
 
     def forward(self, x):
-        return hard_swish(x, self.inplace)
+        return F.hardswish(x)
+
+
+class SquaredReLU(nn.Module):
+    """
+    Title    : Primer: Searching for Efficient Transformers for Language Modeling - 2021
+    Authors  : David R. So, Wojciech Mańke, Hanxiao Liu, Zihang Dai, Noam Shazeer, Quoc V. Le
+    Papers   : https://arxiv.org/abs/2109.08668
+    Notes    : squared_relu(x) = relu(x) ^ 2
+    """
+
+    def forward(self, x):
+        return F.relu(x).square()
 
 
 class FTSwishPlus(nn.Module):
@@ -57,7 +57,7 @@ class FTSwishPlus(nn.Module):
     FTSwish with mean shifting added to increase performance - Less Wright
 
     Title    : Flatten-T Swish: a thresholded ReLU-Swish-like activation function for deep learning
-    Authors  : Swalpa Kumar Roy, Suvojit Manna, Shiv Ram Dubey, Bidyut B. Chaudhuri
+    Authors  : Hock Hung Chieng, Noorhaniza Wahid, Pauline Ong, Sai Raj Kishore Perla
     Papers   : https://arxiv.org/abs/1812.06247
                https://medium.com/@lessw/comparison-of-activation-functions-for-deep-learning-initial-winner-ftswish-f13e2621847
     Source   : https://github.com/lessw2020/FTSwishPlus
@@ -115,7 +115,7 @@ class TRelu(nn.Module):
         self.mean_shift = mean_shift
 
     def forward(self, x):
-        x = F.relu(x) + self.threshold
+        x = torch.clamp_min(x, self.threshold)
         if self.mean_shift is not None:
             x.sub_(self.mean_shift)
         return x
