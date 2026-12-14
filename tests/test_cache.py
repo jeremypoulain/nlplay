@@ -160,6 +160,18 @@ def test_preprocess_csv_distinguishes_factory_cleaner_configurations(tmp_path):
     # The same configuration again is an ordinary cache hit.
     assert preprocess_csv(src, make_cleaner("a:"), text_col=0, ncore=1, cache_dir=cache_dir) == out_a
 
+    # Captured lambdas share a qualified name: their code tells them apart
+    def make_mapped(fn):
+        def clean(text):
+            return fn(text)
+
+        return clean
+
+    out_lower = preprocess_csv(src, make_mapped(lambda s: s.lower()), text_col=0, ncore=1, cache_dir=cache_dir)
+    out_upper = preprocess_csv(src, make_mapped(lambda s: s.upper()), text_col=0, ncore=1, cache_dir=cache_dir)
+    assert out_lower != out_upper
+    assert pd.read_csv(out_upper)["text"].tolist() == ["HELLO"]
+
     # partial() and callable instances carry their configuration the same way.
     for cleaner_a, cleaner_b in (
         (functools.partial(prefix_cleaner, prefix="a:"), functools.partial(prefix_cleaner, prefix="b:")),

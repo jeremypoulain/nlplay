@@ -73,8 +73,17 @@ def test_trials_keep_separate_checkpoints(tmp_path):
     study.optimize(_objective(tmp_path, keep_checkpoints=True), n_trials=2)
     names = sorted(os.listdir(tmp_path / "trials"))
     assert len(names) == 2
-    assert names[0].endswith("_trial0.pt") and names[1].endswith("_trial1.pt")
-    assert names[0].removesuffix("_trial0.pt") == names[1].removesuffix("_trial1.pt")
+    assert names[0].endswith("_trial0.pt") or names[1].endswith("_trial0.pt")
+    assert {name.rsplit("_", 1)[1] for name in names} == {"trial0.pt", "trial1.pt"}
+
+
+def test_studies_sharing_one_objective_do_not_share_trial_checkpoints(tmp_path):
+    objective = _objective(tmp_path, keep_checkpoints=True)
+    for _ in range(2):
+        tuning.create_study(pruner="none").optimize(objective, n_trials=1)
+    names = sorted(os.listdir(tmp_path / "trials"))
+    # Both studies run a trial 0 through the same objective: two separate files
+    assert len(names) == 2 and all(name.endswith("_trial0.pt") for name in names)
 
 
 def test_separate_objectives_do_not_share_trial_checkpoints(tmp_path):
