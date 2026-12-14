@@ -62,7 +62,7 @@ explore = [
     "anywidget>=0.9; python_version >= '3.11'",
 ]
 # fastText is only published as a source distribution and its build often needs the
-# CXXFLAGS workaround from the readme; see its "fastText" section before installing this extra.
+# CXXFLAGS workaround from docs/fasttext.md; read it before installing this extra.
 fasttext = ["fasttext==0.9.2"]
 # Just-in-time build of the SRU / SRU++ C++ and CUDA kernels, ninja must also be on the PATH
 sru = ["ninja>=1.11"]

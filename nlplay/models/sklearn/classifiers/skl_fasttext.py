@@ -26,14 +26,14 @@ from sklearn.utils.validation import check_consistent_length, check_is_fitted, c
 
 def _fasttext():
     # fastText is optional: it is only published as a source distribution on PyPI and often needs the
-    # build workaround documented in the readme, so it is the nlplay[fasttext] extra, imported lazily
+    # build workaround documented in docs/fasttext.md, so it is the nlplay[fasttext] extra, imported lazily
     # here like the other optional dependencies (see nlplay.experiments.tuning._optuna).
     try:
         import fasttext
     except ImportError as error:
         raise ImportError(
             'FastTextClassifier requires fasttext: pip install "nlplay[fasttext]" '
-            "(its source build may need the CXXFLAGS workaround from the readme)"
+            "(its source build may need the CXXFLAGS workaround, see https://github.com/jeremypoulain/nlplay/blob/master/docs/fasttext.md)"
         ) from error
     return fasttext
 
