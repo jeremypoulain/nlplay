@@ -6,6 +6,7 @@ import os
 import re
 import shutil
 import tarfile
+from collections import OrderedDict
 from pathlib import Path
 from zipfile import ZipFile
 
@@ -27,8 +28,8 @@ from nlplay.data.cache import (
     preprocess_csv,
 )
 from nlplay.features.fasttext_features import read_word_vectors
-from nlplay.utils.utils import read_config
 from nlplay.models.pytorch.pretrained import get_pretrained_vecs
+from nlplay.utils.utils import read_config
 
 CALLS = []
 
@@ -209,6 +210,31 @@ def test_preprocess_csv_distinguishes_factory_cleaner_configurations(tmp_path):
         assert pd.read_csv(out)["text"].tolist() == ["b:hello"]
         # The same configuration again is a cache hit.
         assert preprocess_csv(src, cleaner_b, text_col=0, ncore=1, cache_dir=cache_dir) == out
+
+    # Insertion order and container type are part of the configuration.
+    def make_replacer(pairs):
+        def clean(text):
+            for old, new in pairs.items():
+                text = text.replace(old, new)
+            return text
+
+        return clean
+
+    forward = preprocess_csv(src, make_replacer({"h": "j", "j": "k"}), text_col=0, ncore=1, cache_dir=cache_dir)
+    backward = preprocess_csv(src, make_replacer({"j": "k", "h": "j"}), text_col=0, ncore=1, cache_dir=cache_dir)
+    assert pd.read_csv(forward)["text"].tolist() == ["kello"]
+    assert pd.read_csv(backward)["text"].tolist() == ["jello"]
+    assert preprocess_csv(src, make_replacer({"h": "j", "j": "k"}), text_col=0, ncore=1, cache_dir=cache_dir) == forward
+
+    def make_tagger(container):
+        def clean(text):
+            return type(container).__name__ + ":" + text
+
+        return clean
+
+    for container in (set(), frozenset(), {}, OrderedDict()):
+        out = preprocess_csv(src, make_tagger(container), text_col=0, ncore=1, cache_dir=cache_dir)
+        assert pd.read_csv(out)["text"].tolist() == [type(container).__name__ + ":hello"]
 
     # A configuration that cannot be identified stably (an object with a default repr) is never
     # reused: every call cleans afresh into its own file, with the correct output.
@@ -776,7 +802,9 @@ def test_read_only_word_vectors_infer_the_dimension_like_the_conversion(tmp_path
         words, vectors, meta = load_word_vectors(str(readable / "v.txt"), **kwargs)
     finally:
         os.chmod(readable, 0o755)
-    assert not os.path.exists(readable / "v.npy")
+    if hasattr(os, "geteuid") and os.geteuid() != 0:
+        # root writes through mode 0555: then the conversion runs instead of the fallback
+        assert not os.path.exists(readable / "v.npy")
     assert words == expected[0] == expected_words
     np.testing.assert_array_equal(vectors, np.asarray(expected[1]))
     assert meta["dim"] == expected[2]["dim"] == 3
