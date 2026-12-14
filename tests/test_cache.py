@@ -124,9 +124,75 @@ def test_partition_paths_with_preprocess_func(tmp_path):
     assert not os.path.exists(train_csv) and os.path.exists(tmp_path / "IMDB" / "IMDB_train.csv")
 
 
+def _fake_hub(monkeypatch, splits):
+    """Serve the given {split: DataFrame} as the parquet files of every Hub repo."""
+    def list_repo_files(self, repo, repo_type, revision):
+        assert repo_type == "dataset" and revision == "refs/convert/parquet"
+        return [f"{config}/{split}/0000.parquet" for config in ("default", "plain_text") for split in splits]
+
+    def download(repo, file, repo_type, revision, local_dir):
+        path = Path(local_dir) / file
+        path.parent.mkdir(parents=True, exist_ok=True)
+        splits[file.split("/")[1]].to_parquet(path)
+        return str(path)
+
+    monkeypatch.setattr("nlplay.data.cache.HfApi.list_repo_files", list_repo_files)
+    monkeypatch.setattr("nlplay.data.cache.hf_hub_download", download)
+
+
+def test_hf_download_writes_the_zhang_layout(tmp_path, monkeypatch):
+    rows = {
+        "train": pd.DataFrame({"text": ["Wall St.\\nnews", "Goal!"], "label": [2, 1]}),
+        "test": pd.DataFrame({"text": ["Rover"], "label": [3]}),
+    }
+    _fake_hub(monkeypatch, rows)
+    train_csv, test_csv, val_csv = DSManager(DS.AG_NEWS.value, cache_dir=tmp_path).get_partition_paths()
+
+    assert val_csv is None
+    assert pd.read_csv(train_csv, header=None).values.tolist() == [[2, "Wall St. news"], [1, "Goal!"]]
+    assert pd.read_csv(test_csv, header=None).values.tolist() == [[3, "Rover"]]
+    assert (tmp_path / "AG_NEWS" / "classes.txt").read_text().split() == ["World", "Sports", "Business", "Sci/Tech"]
+    assert not list((tmp_path / "AG_NEWS").glob("tmp*"))
+
+
+def test_hf_download_maps_string_labels_to_the_config_order(tmp_path, monkeypatch):
+    rows = {split: pd.DataFrame({"text": ["Why ?", "Who ?"], "label_coarse_original": ["DESC", "HUM"]})
+            for split in ("train", "test")}
+    _fake_hub(monkeypatch, rows)
+    train_csv, _, _ = DSManager(DS.TREC_6.value, cache_dir=tmp_path).get_partition_paths()
+
+    assert pd.read_csv(train_csv).values.tolist() == [[0, "Why ?"], [3, "Who ?"]]
+    assert list(pd.read_csv(tmp_path / "TREC_6" / "TREC6_labels.csv")["label"]) == ["DESC", "ENTY", "ABBR", "HUM", "NUM", "LOC"]
+
+
+def test_hf_pair_dataset_drops_unlabelled_pairs_and_cleans_both_sentences(tmp_path, monkeypatch):
+    rows = {
+        split: pd.DataFrame({"premise": ["A dog runs", "A cat"], "hypothesis": ["An animal moves", "?"], "label": [0, -1]})
+        for split in ("train", "test", "validation")
+    }
+    _fake_hub(monkeypatch, rows)
+    ds = DSManager(DS.SNLI.value, cache_dir=tmp_path)
+    val_csv = ds.get_partition_paths()[2]
+
+    df = pd.read_csv(val_csv)
+    assert list(df.columns) == ["label", "premise", "hypothesis"]
+    assert df.values.tolist() == [[0, "A dog runs", "An animal moves"]]
+    cleaned = pd.read_csv(ds.get_partition_paths(upper_cleaner, preprocess_ncore=1)[0])
+    assert cleaned.values.tolist() == [[0, "A DOG RUNS", "AN ANIMAL MOVES"]]
+
+
+def test_hf_download_reports_a_missing_split(tmp_path, monkeypatch):
+    _fake_hub(monkeypatch, {"train": pd.DataFrame({"text": ["x"], "label": [0]})})
+    with pytest.raises(FileNotFoundError, match="test"):
+        DSManager(DS.AG_NEWS.value, cache_dir=tmp_path).get_partition_paths()
+    assert not (tmp_path / "AG_NEWS" / "train.csv").exists()
+
+
 @pytest.mark.parametrize("archive_state", ["missing", "corrupt", "complete"])
 def test_ds_manager_repairs_missing_validation_partition(tmp_path, monkeypatch, archive_state):
     manager = DSManager(DS.SST2.value, cache_dir=tmp_path / "cache")
+    # The former Google Drive archive stays available with type_url gdrive
+    manager.cfg["datasets"][DS.SST2.value]["type_url"] = "gdrive"
     info = manager._get_ds_info()
     outputs = [Path(info[f"{split}_file_path"]) for split in ("train", "test", "val")]
     for path in outputs[:2]:

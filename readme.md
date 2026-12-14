@@ -92,9 +92,12 @@
 -  **Supervised Contrastive Loss**: [Supervised Contrastive Learning - 2020](https://arxiv.org/pdf/2004.11362.pdf) - Source : [Yonglong Tian](https://github.com/HobbitLong/SupContrast)
 
 ## Datasets
--  **Sentiment analysis**      : [IMDB](http://ai.stanford.edu/~amaas/data/sentiment/), [MR](http://www.cs.cornell.edu/people/pabo/movie-review-data/)
+Downloaded from the [Hugging Face Hub](https://huggingface.co/datasets) by `DSManager` and cached as csv files, see `nlplay/config/cache_config.yml` for the source repo of each dataset.
+
+-  **Sentiment analysis**      : [IMDB](http://ai.stanford.edu/~amaas/data/sentiment/), [SST-2](https://nlp.stanford.edu/sentiment/), [MR](http://www.cs.cornell.edu/people/pabo/movie-review-data/)
 -  **Question classification** : [TREC6, TREC50](https://trec.nist.gov/data/qa.html)
 -  **Text classification**     : [20 newsgroups](http://qwone.com/~jason/20Newsgroups/), [AGNews](http://groups.di.unipi.it/~gulli/AG_corpus_of_news_articles.html), [Amazon Review Polarity, Amazon Review Full](https://s3.amazonaws.com/amazon-reviews-pds/readme.html) , [DBpedia](https://wiki.dbpedia.org/Datasets), [Yelp Review Polarity, Yelp Review Full](https://www.yelp.com/dataset), [Sogou News](http://wwwconference.org/www2008/papers/pdf/p457-wang.pdf), [Yahoo Answers](https://webscope.sandbox.yahoo.com/catalog.php?datatype=l) 
+-  **Sentence pairs**          : [SNLI](https://nlp.stanford.edu/projects/snli/), [Quora question pairs](https://www.kaggle.com/c/quora-question-pairs) (GLUE QQP, its labelled validation split as test set), [SciTail](https://allenai.org/data/scitail), [WikiQA](https://www.microsoft.com/en-us/research/wp-content/uploads/2016/02/YangYihMeek_EMNLP-15_WikiQA.pdf)
 ## Others
 - [**tuning**](https://github.com/jeremypoulain/nlplay/blob/master/nlplay/experiments/tuning.py) : [Optuna](https://optuna.org/) hyperparameter search of PytorchModelTrainer models and scikit-learn estimators (multivariate TPE or Gaussian process sampling, Hyperband or median pruning on the epoch or fold scores, SQLite storage to resume a study). The trials share one seed and are ranked on the validation split only, the best values are then retrained with several seeds and reported on test, see `scripts/optuna_search_script.py`
 - [**parlib**](https://github.com/jeremypoulain/nlplay/blob/master/nlplay/utils/parlib.py)    : Parallel Processing for large lists (ie corpus pre-processing), Pandas DataFrames or Series, using [joblib](https://joblib.readthedocs.io/en/latest/)
@@ -205,13 +208,7 @@ When loading the resulting file as pretrained vectors, set the model's embedding
     -  **BiMPM**        : [Bilateral Multi-Perspective Matching for Natural Language Sentences - 2017](https://arxiv.org/pdf/1702.03814)
     -  **MaLSTM/MaGRU** : [Siamese Recurrent Architectures for Learning Sentence Similarity - 2016](https://www.aaai.org/ocs/index.php/AAAI/AAAI16/paper/download/12195/12023)
 
-2. Include additional Datasets :
-    -  **SNLI**    : [The Stanford Natural Language Inference (SNLI) Corpus](https://nlp.stanford.edu/projects/snli/)
-    -  **Quora**   : [The Quora question pairs dataset](https://www.kaggle.com/c/quora-question-pairs)
-    -  **SciTail** : [A Textual Entailment Dataset from Science Question Answering](https://allenai.org/data/scitail)
-    -  **WikiQA**  : [WikiQA: A Challenge Dataset for Open-Domain Question Answering](https://www.microsoft.com/en-us/research/wp-content/uploads/2016/02/YangYihMeek_EMNLP-15_WikiQA.pdf)
-
-3. Others :
+2. Others :
     -  <s>Include [Nvidia Apex - Mixed Precision](https://github.com/NVIDIA/apex) to improve GPU memory footprint on Turing/Volta/Ampere architectures</s>
     -  Include support of [Google TPU](https://cloud.google.com/tpu/docs/tpus) for training & inference via [PyTorch/XLA](https://github.com/pytorch/xla)
     -  Include Cross validation mechanism
