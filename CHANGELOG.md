@@ -68,6 +68,25 @@ First public release on PyPI.
   of failing, `encode_batch([])` returns no offsets, and word vectors on a read-only source load in memory
   when no binary sidecars can be written next to them.
 - Dataset refreshes publish all partitions together. Unversioned 20 Newsgroups caches are rebuilt using the original label-first column order.
+- Default dataset downloads are built from the Hugging Face Hub and require `nlplay[hf]`: a core-only
+  install with an empty cache raises an `ImportError` naming the extra. Datasets that still have a
+  Google Drive archive can instead be downloaded from it by setting `manager.cfg[...]["type_url"]`
+  to `"gdrive"` before downloading.
+- `load_word_vectors` no longer counts spaces inside the first token as vector dimensions: the
+  dimension of a headerless file is inferred from its trailing numeric fields, or supplied with
+  `dim=`/`expected_dim=` when a token ends in a numeric word.
+- Preprocessed-csv cache keys include a factory-made cleaner's bound configuration (closure
+  values, defaults, `functools.partial` arguments or callable state); a configuration that cannot
+  be identified stably is cleaned afresh instead of reusing another configuration's cached file.
+  A failed rebuild, `force_rebuild=True` included, keeps the last successful cleaned csv and its
+  metadata until the replacement is fully written; superseded copies are removed only afterwards.
+- `DSManager.clear_cache` and `WordVectorsManager.clear_cache` now work with relative
+  `cache_dir` values, which previously looked under a doubled path and removed nothing.
+- Cross-validation, benchmark and tuning runs write checkpoints under a run id unique to each
+  call, so concurrent or repeated runs sharing an output folder cannot overwrite or delete each
+  other's checkpoints.
+- The benchmark harness measures peak VRAM on the device the trainer actually trains on (`None`
+  for CPU runs), and `time_to_target` honours lower-is-better monitors such as `log_loss`.
 - Dataset refreshes remove generations older than the previous one once they are an hour old, so repeated
   refreshes no longer leave a full copy of the dataset behind.
 - Calibration updates the checkpoint from the current run and replaces any previous calibration state.

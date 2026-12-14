@@ -159,7 +159,24 @@ def test_a_sklearn_splitter_object_is_accepted_and_checkpoints_can_be_kept(tmp_p
         expected[test_index] = fold
     np.testing.assert_array_equal(result.fold_of, expected)
     names = sorted(path.name for path in (tmp_path / "models").glob("*.pt"))
-    assert names == ["checkpoint_Linear_cv_fold0.pt", "checkpoint_Linear_cv_fold1.pt"]
+    assert len(names) == 2
+    assert names[0].endswith("_cv_fold0.pt") and names[1].endswith("_cv_fold1.pt")
+    # Both folds of one call share that call's checkpoint namespace.
+    assert names[0].removesuffix("_cv_fold0.pt") == names[1].removesuffix("_cv_fold1.pt")
+
+
+def test_concurrent_calls_in_the_same_folder_do_not_share_checkpoints(tmp_path):
+    dataset, labels = _datasets(64)
+    options = _options(tmp_path, cv=2, epochs=1)
+    cross_validate_torch(_build, dataset, labels, keep_checkpoints=True, **options)
+    first = {path.name: path.read_bytes() for path in (tmp_path / "models").glob("*.pt")}
+    assert len(first) == 2
+
+    cross_validate_torch(_build, dataset, labels, keep_checkpoints=True, **options)
+    all_names = {path.name for path in (tmp_path / "models").glob("*.pt")}
+    # The second call kept its own cv_fold0/cv_fold1 checkpoints instead of overwriting the first's.
+    assert len(all_names) == 4
+    assert all((tmp_path / "models" / name).read_bytes() == content for name, content in first.items())
 
 
 def test_scheduler_custom_criterion_and_log_loss_monitor(tmp_path):

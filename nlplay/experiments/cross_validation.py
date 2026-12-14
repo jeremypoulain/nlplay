@@ -9,6 +9,7 @@ import numbers
 import os
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
+from uuid import uuid4
 
 import numpy as np
 import pandas as pd
@@ -154,7 +155,9 @@ def cross_validate_torch(
     :param seed: seed of the folds, the inner splits and every fold's training.
     :param monitor: validation metric of the trainer, also logged as mean +- std over the folds.
     :param criterion_factory: builds the trainer criterion of every fold.
-    :param model_output_folder: folder of the fold checkpoints, named cv_fold<fold>.
+    :param model_output_folder: folder of the fold checkpoints, named with a run id unique to this
+        call followed by cv_fold<fold>, so concurrent calls in the same folder cannot overwrite or
+        delete each other's checkpoints.
     :param keep_checkpoints: keep the best-epoch checkpoint of every fold, deleted after its scoring by default.
     :param results_file: csv file the fold rows are appended to after every fold.
     :param trainer_kwargs: other PytorchModelTrainer parameters, e.g. batch_size, epochs, device.
@@ -187,6 +190,9 @@ def cross_validate_torch(
         folds = _fold_indices(cv, labels)
     folds = [(np.asarray(train_index, dtype=int), np.asarray(test_index, dtype=int)) for train_index, test_index in folds]
 
+    # Unique to this call: two concurrent cross-validations in the same folder must not share
+    # checkpoint paths (cv_fold<fold> alone collides), or one could restore or delete the other's.
+    run_id = uuid4().hex
     oof_proba = np.full((n_items, n_classes), np.nan)
     fold_of = np.full(n_items, -1, dtype=int)
     for fold, (_, test_index) in enumerate(folds):
@@ -207,7 +213,8 @@ def cross_validate_torch(
         trainer = PytorchModelTrainer(
             model, criterion_factory(), optimizer, lr_scheduler=scheduler[0] if scheduler else None,
             train_ds=Subset(dataset, inner_train_index.tolist()), val_ds=Subset(dataset, inner_val_index.tolist()),
-            monitor=monitor, model_output_folder=model_output_folder, checkpoint_file_suffix=f"cv_fold{fold}",
+            monitor=monitor, model_output_folder=model_output_folder,
+            checkpoint_file_suffix=f"{run_id}_cv_fold{fold}",
             **trainer_kwargs,
         )
         try:

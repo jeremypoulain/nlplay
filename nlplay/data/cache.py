@@ -1,4 +1,5 @@
 import errno
+import functools
 import glob
 import gzip
 import hashlib
@@ -7,7 +8,9 @@ import importlib.metadata
 import importlib.util
 import json
 import logging
+import numbers
 import os
+import re
 import shutil
 import tarfile
 import time
@@ -51,6 +54,15 @@ def _huggingface_hub():
 def _nonempty_file(path):
     path = Path(path)
     return path.is_file() and path.stat().st_size > 0
+
+
+def _path_relative_to_root(path, root):
+    # CacheManager.clear joins its patterns onto the resolved cache root, so a path built from a
+    # relative root ("cache/IMDB") must be passed relative to that root, not with the root repeated.
+    try:
+        return str(Path(path).relative_to(root))
+    except ValueError:
+        return str(path)
 
 
 def _require_cache_files(paths, archive):
@@ -231,12 +243,13 @@ class WordVectorsManager(object):
         Remove the binary copy of the vectors built by load_word_vectors, or the
         whole vector files too when binary_only is False.
         """
+        root = self._get_data_folder()
         wv_nfo = self.get_wv_info()
         stem = os.path.splitext(wv_nfo["wv_file_path"])[0]
-        paths = [stem + ext for ext in _WV_BINARY_EXTS]
+        paths = [_path_relative_to_root(stem + ext, root) for ext in _WV_BINARY_EXTS]
         if not binary_only:
-            paths.append(wv_nfo["wv_file_path"])
-        return CacheManager(self._get_data_folder()).clear(*paths, dry_run=dry_run)
+            paths.append(_path_relative_to_root(wv_nfo["wv_file_path"], root))
+        return CacheManager(root).clear(*paths, dry_run=dry_run)
 
     def get_wv_info(self):
         root_key = "pretrained_vectors"
@@ -369,10 +382,11 @@ class DSManager(object):
         Remove the cleaned csv files of this dataset, or the downloaded files too
         when preprocessed_only is False.
         """
-        paths = [self._get_preprocessed_folder()]
+        root = self._get_data_folder()
+        paths = [_path_relative_to_root(self._get_preprocessed_folder(), root)]
         if not preprocessed_only:
-            paths.append(self._get_ds_info()["dl_dest_folder"])
-        return CacheManager(self._get_data_folder()).clear(*paths, dry_run=dry_run)
+            paths.append(_path_relative_to_root(self._get_ds_info()["dl_dest_folder"], root))
+        return CacheManager(root).clear(*paths, dry_run=dry_run)
 
     def _get_data_folder(self):
         return get_cache_folder(self.cfg, self.cache_dir)
@@ -705,32 +719,205 @@ def _file_signature(path):
     return {"path": os.path.abspath(path), "size": stat.st_size, "mtime_ns": stat.st_mtime_ns}
 
 
+_ADDRESS_RE = re.compile(r"0x[0-9a-fA-F]+")
+_EMPTY_CONFIG_HASH = hashlib.sha1(b"").hexdigest()
+
+
+def _stable_config_repr(value, _seen=None, _depth=0):
+    """
+    Repr of a cleaner configuration value that is stable across calls and processes, or None when
+    the value cannot be identified that way (a default object repr holding a memory address, a
+    cycle, or nesting too deep). Functions, classes and modules are identified by qualified name;
+    containers are rebuilt in a canonical order so that e.g. a set's iteration order cannot
+    masquerade as a different configuration.
+    """
+    if value is None or isinstance(value, (bool, int, float, str, bytes)):
+        return repr(value)
+    if inspect.ismodule(value):
+        return f"<module {value.__name__}>"
+    if inspect.isfunction(value) or inspect.ismethod(value):
+        return f"<function {value.__module__}.{value.__qualname__}>"
+    if inspect.isclass(value):
+        return f"<class {value.__module__}.{value.__qualname__}>"
+    if inspect.iscode(value):
+        return "<code {} {}>".format(value.co_name, _code_fingerprint(value))
+    if _depth > 8:
+        return None
+    if _seen is None:
+        _seen = set()
+    if id(value) in _seen:
+        return None
+    _seen.add(id(value))
+    try:
+        if isinstance(value, dict):
+            items = []
+            for key in sorted(value, key=lambda item: _stable_config_repr(item, set(_seen), _depth + 1) or ""):
+                key_text = _stable_config_repr(key, set(_seen), _depth + 1)
+                value_text = _stable_config_repr(value[key], set(_seen), _depth + 1)
+                if key_text is None or value_text is None:
+                    return None
+                items.append(f"{key_text}: {value_text}")
+            return "{" + ", ".join(items) + "}"
+        if isinstance(value, (list, tuple)):
+            items = [_stable_config_repr(item, set(_seen), _depth + 1) for item in value]
+            if any(item is None for item in items):
+                return None
+            opening, closing = ("[", "]") if isinstance(value, list) else ("(", ")")
+            return opening + ", ".join(items) + closing
+        if isinstance(value, (set, frozenset)):
+            items = sorted(
+                text for text in (_stable_config_repr(item, set(_seen), _depth + 1) for item in value)
+                if text is not None
+            )
+            if len(items) != len(value):
+                return None
+            return "{" + ", ".join(items) + "}"
+        text = repr(value)
+    finally:
+        _seen.discard(id(value))
+    return None if _ADDRESS_RE.search(text) else text
+
+
+def _const_text(value):
+    if inspect.iscode(value):
+        return "<code {} {}>".format(value.co_name, _code_fingerprint(value))
+    if isinstance(value, tuple):
+        return "(" + ", ".join(_const_text(item) for item in value) + ")"
+    if isinstance(value, frozenset):
+        return "frozenset({" + ", ".join(sorted(_const_text(item) for item in value)) + "})"
+    return _stable_config_repr(value) or "<unidentifiable const>"
+
+
+def _code_fingerprint(code):
+    # co_consts may hold nested code objects whose repr contains a memory address, so constants
+    # are rendered recursively instead of repr'd directly.
+    return repr((code.co_code, tuple(_const_text(const) for const in code.co_consts), code.co_names, code.co_varnames))
+
+
+def _callable_config_parts(func):
+    """
+    Configuration bound to a callable object: closure cells, defaults, partial arguments and the
+    state of a callable instance or bound method's object. Two factory-made clean closures share
+    name and module source but capture different values ("a:" vs "b:"), so this is what tells
+    their cached outputs apart. Returns (parts, identifiable); when a bound value cannot be
+    identified stably, identifiable is False and the caller must not reuse a cached result.
+    """
+    parts = []
+    identifiable = True
+
+    def add(label, value):
+        nonlocal identifiable
+        text = _stable_config_repr(value)
+        if text is None:
+            identifiable = False
+        else:
+            parts.append(f"{label}={text}")
+
+    defaults = getattr(func, "__defaults__", None)
+    if defaults:
+        add("defaults", defaults)
+    kwdefaults = getattr(func, "__kwdefaults__", None)
+    if kwdefaults:
+        add("kwdefaults", kwdefaults)
+    closure = getattr(func, "__closure__", None)
+    if closure:
+        cells = []
+        for cell in closure:
+            try:
+                cells.append(cell.cell_contents)
+            except ValueError:
+                identifiable = False
+        else:
+            add("closure", tuple(cells))
+    if isinstance(func, functools.partial):
+        add("partial_func", func.func)
+        add("partial_args", func.args)
+        add("partial_keywords", func.keywords or {})
+    self_obj = getattr(func, "__self__", None)
+    if self_obj is not None and not inspect.ismodule(self_obj) and not inspect.isclass(self_obj):
+        add("self_type", type(self_obj))
+        state = getattr(self_obj, "__dict__", None)
+        if isinstance(state, dict):
+            add("self_state", state)
+    if not (
+        inspect.isfunction(func) or inspect.ismethod(func) or inspect.isbuiltin(func)
+        or isinstance(func, functools.partial)
+    ):
+        # A callable instance: its type and __dict__/__slots__ state are its configuration.
+        add("type", type(func))
+        try:
+            add("state", vars(func))
+        except TypeError:
+            pass
+        slot_values = {}
+        for owner in type(func).__mro__:
+            slots = owner.__dict__.get("__slots__") or ()
+            if isinstance(slots, str):
+                slots = (slots,)
+            for slot in slots:
+                if hasattr(func, slot):
+                    slot_values[slot] = getattr(func, slot)
+        if slot_values:
+            add("slots", slot_values)
+    return parts, identifiable
+
+
 def _func_signature(func):
     """
-    Identify a preprocessing function by name and code. For a function defined in an
-    importable module, the whole module source is hashed so that editing a helper it
-    calls also invalidates the cache. The built-in text cleaner also includes its
+    Identify a preprocessing function by name, code and bound configuration.
+    :returns: (name, hash, config_hash); hash is None when the callable's configuration cannot be
+              identified stably, in which case no cached result may be reused for it.
+    For a function defined in an importable module, the whole module source is hashed so that
+    editing a helper it calls also invalidates the cache. Nested functions (factory-made
+    cleaners, lambdas) additionally hash their own code object, because several distinct
+    closures can share a name and the module source. The built-in text cleaner also includes its
     expression module and tokenizer dependency versions. Other imported helpers
     are not tracked; use force_rebuild=True after changing them.
     """
-    name = "{}.{}".format(func.__module__, getattr(func, "__qualname__", repr(func)))
-    module = inspect.getmodule(func)
+    source_target = func.func if isinstance(func, functools.partial) else func
+    if not (inspect.isfunction(source_target) or inspect.ismethod(source_target) or inspect.isbuiltin(source_target)):
+        # A callable instance: identify it by its class and its __call__ code.
+        source_target = getattr(type(func), "__call__", func)
+    module_name = getattr(func, "__module__", None) or getattr(type(func), "__module__", None)
+    qualname = getattr(func, "__qualname__", None)
+    if isinstance(func, functools.partial):
+        target = func.func
+        qualname = "partial({}.{})".format(
+            getattr(target, "__module__", type(target).__module__),
+            getattr(target, "__qualname__", type(target).__qualname__),
+        )
+        module_name = module_name or type(func).__module__
+    elif qualname is None:
+        owner = type(func)
+        qualname = "{}.{}".format(getattr(owner, "__qualname__", owner.__name__), "__call__")
+    name = f"{module_name}.{qualname}" if module_name else qualname
+    module = inspect.getmodule(source_target)
     try:
         if module is not None and module.__name__ != "__main__":
             source = inspect.getsource(module)
         else:
-            source = inspect.getsource(func)
+            source = inspect.getsource(source_target)
     except (OSError, TypeError):
-        code = getattr(func, "__code__", None)
-        source = repr((code.co_code, code.co_consts)) if code is not None else repr(func)
-    if func.__module__ == "nlplay.features.text_cleaner":
+        code = getattr(source_target, "__code__", None)
+        source = _code_fingerprint(code) if code is not None else qualname
+    if "<locals>" in qualname:
+        code = getattr(source_target, "__code__", None)
+        if code is not None:
+            source += "\ncode:" + _code_fingerprint(code)
+    config_parts, identifiable = _callable_config_parts(func)
+    if not identifiable:
+        return name, None, None
+    config_hash = hashlib.sha1("\n".join(config_parts).encode("utf8")).hexdigest()
+    if config_parts:
+        source += "\nconfiguration:\n" + "\n".join(config_parts)
+    if getattr(source_target, "__module__", None) == "nlplay.features.text_cleaner":
         source += inspect.getsource(text_expressions)
         for dependency in ("blingfire", "beautifulsoup4"):
             try:
                 source += importlib.metadata.version(dependency)
             except importlib.metadata.PackageNotFoundError:
                 source += "missing:" + dependency
-    return name, hashlib.sha1(source.encode("utf8")).hexdigest()
+    return name, hashlib.sha1(source.encode("utf8")).hexdigest(), config_hash
 
 
 def _atomic_write(path, write_func):
@@ -768,39 +955,40 @@ def preprocess_csv(
         cache_dir = os.path.join(
             get_cache_folder(), PREPROCESSED_FOLDER, Path(csv_file).resolve().parent.name
         )
-    func_name, func_hash = _func_signature(preprocess_func)
-    meta = {
-        "source": _file_signature(csv_file),
-        "func": func_name,
-        "func_hash": func_hash,
-        "text_col": text_col,
-        "header": header,
-        "sep": sep,
-        "encoding": encoding,
-    }
-    key = hashlib.sha1(json.dumps(meta, sort_keys=True).encode("utf8")).hexdigest()[:12]
+    func_name, func_hash, config_hash = _func_signature(preprocess_func)
     stem = Path(csv_file).stem
-    out_file = os.path.join(cache_dir, "{}.{}.csv".format(stem, key))
-    meta_file = out_file + ".json"
+    # A callable whose bound configuration cannot be identified stably (its hash is None) must
+    # never reuse another configuration's cached file: it is cleaned afresh into a unique file
+    # that no later call can hit by accident.
+    cacheable = func_hash is not None
+    meta = None
+    meta_file = None
+    if cacheable:
+        meta = {
+            "source": _file_signature(csv_file),
+            "func": func_name,
+            "func_hash": func_hash,
+            "text_col": text_col,
+            "header": header,
+            "sep": sep,
+            "encoding": encoding,
+        }
+        # func_config is stored in the metadata for stale-copy grouping but excluded from the
+        # key, so the filename of a plain named cleaner (empty configuration) is unchanged.
+        key = hashlib.sha1(json.dumps(meta, sort_keys=True).encode("utf8")).hexdigest()[:12]
+        meta["func_config"] = config_hash
+        out_file = os.path.join(cache_dir, "{}.{}.csv".format(stem, key))
+        meta_file = out_file + ".json"
+    else:
+        logger.debug("Preprocessing %s with %s without caching: its configuration cannot be identified", csv_file, func_name)
+        out_file = os.path.join(cache_dir, "{}.{}.csv".format(stem, uuid4().hex))
 
-    if os.path.exists(out_file) and os.path.exists(meta_file) and not force_rebuild:
+    if cacheable and os.path.exists(out_file) and os.path.exists(meta_file) and not force_rebuild:
         logger.info("Loading preprocessed data : {}".format(out_file))
         return out_file
 
     logger.info("Preprocessing {} with {}...".format(csv_file, func_name))
     os.makedirs(cache_dir, exist_ok=True)
-    # Only the stale copy of this very source and function is dropped, other
-    # preprocessing functions keep their own cached files
-    for old_meta_file in glob.glob(os.path.join(cache_dir, glob.escape(stem) + ".*.csv.json")):
-        with open(old_meta_file, encoding="utf8") as f:
-            old_meta = json.load(f)
-        if (
-            old_meta["source"]["path"] == meta["source"]["path"]
-            and old_meta["func"] == func_name
-        ):
-            for path in (old_meta_file[: -len(".json")], old_meta_file):
-                if os.path.exists(path):
-                    os.remove(path)
 
     df = pd.read_csv(csv_file, sep=sep, encoding=encoding, header=header)
     # Pair datasets clean both sentences
@@ -814,8 +1002,33 @@ def preprocess_csv(
             path, sep=sep, encoding=encoding, header=header is not None, index=False
         ),
     )
-    # The metadata is written last, it marks the csv file as complete
-    _atomic_write(meta_file, lambda path: Path(path).write_text(json.dumps(meta, indent=2), encoding="utf8"))
+    if cacheable:
+        # The metadata is written last, it marks the csv file as complete
+        _atomic_write(meta_file, lambda path: Path(path).write_text(json.dumps(meta, indent=2), encoding="utf8"))
+        # Only now that the replacement csv and its metadata are committed is the stale copy of
+        # this very source, function and configuration dropped: a failed rebuild above keeps the
+        # last successful file (and every other configuration's file) in place. Best effort, so
+        # that an unreadable stale metadata file cannot fail a preprocessing that succeeded.
+        for old_meta_file in glob.glob(os.path.join(cache_dir, glob.escape(stem) + ".*.csv.json")):
+            if os.path.abspath(old_meta_file) == os.path.abspath(meta_file):
+                continue
+            try:
+                with open(old_meta_file, encoding="utf8") as f:
+                    old_meta = json.load(f)
+            except (OSError, UnicodeDecodeError, ValueError) as error:
+                logger.debug("Keeping unreadable preprocessed metadata %s: %s", old_meta_file, error)
+                continue
+            if (
+                isinstance(old_meta, dict)
+                and old_meta.get("source", {}).get("path") == meta["source"]["path"]
+                and old_meta.get("func") == func_name
+                and old_meta.get("func_config", _EMPTY_CONFIG_HASH) == config_hash
+            ):
+                for path in (old_meta_file[: -len(".json")], old_meta_file):
+                    try:
+                        os.remove(path)
+                    except OSError as error:
+                        logger.debug("Could not remove stale preprocessed file %s: %s", path, error)
     logger.info("Preprocessed data cached : {}".format(out_file))
     return out_file
 
@@ -823,16 +1036,86 @@ def preprocess_csv(
 _WV_BINARY_EXTS = (".npy", ".vocab.txt", ".meta.json")
 
 
-def load_word_vectors(vec_file, force_rebuild=False, chunk_size=50000):
+def _validated_vector_dim(dim, expected_dim):
+    if dim is not None and expected_dim is not None and dim != expected_dim:
+        raise ValueError(f"dim={dim!r} and expected_dim={expected_dim!r} disagree")
+    dim = dim if dim is not None else expected_dim
+    if dim is None:
+        return None
+    if isinstance(dim, bool) or not isinstance(dim, numbers.Integral) or dim < 1:
+        raise ValueError(f"vector dimension must be a positive integer, got {dim!r}")
+    return int(dim)
+
+
+def _numeric_field(field):
+    if not field:
+        return False
+    try:
+        float(field)
+    except ValueError:
+        return False
+    return True
+
+
+def _infer_vector_dim(fields):
+    """
+    Dimension of a headerless vectors file from its first line: tokens may contain spaces, so
+    only the trailing numeric fields are certainly vector values. A first token that is itself
+    numeric (or a line with no numeric field) falls back to every field after the first, which
+    is the former behaviour. When the token's last word is itself numeric the split stays
+    ambiguous and the caller must supply the dimension instead.
+    """
+    trailing = 0
+    for field in reversed(fields):
+        if not _numeric_field(field):
+            break
+        trailing += 1
+    if trailing == 0 or trailing >= len(fields):
+        return len(fields) - 1
+    return trailing
+
+
+def _vector_file_layout(vec_file, expected_dim=None):
+    """
+    Read the first line of a vectors file: (has_header, dim). Fasttext .vec files start with a
+    "<count> <dim>" header line; a headerless file gets its dimension from expected_dim when
+    given, otherwise from its first line's trailing numeric fields.
+    """
+    first = next(_read_vec_lines(vec_file), None)
+    if not first:
+        raise ValueError("No vectors found in {}".format(vec_file))
+    first = first.split(" ")
+    has_header = len(first) == 2 and all(p.isdigit() for p in first)
+    if has_header:
+        dim = int(first[1])
+        if expected_dim is not None and dim != expected_dim:
+            raise ValueError(
+                "{} declares vectors of dimension {}, not {}".format(vec_file, dim, expected_dim)
+            )
+    elif expected_dim is not None:
+        dim = expected_dim
+    else:
+        dim = _infer_vector_dim(first)
+    if dim < 1:
+        raise ValueError("No numeric vector values found in {}".format(vec_file))
+    return has_header, dim
+
+
+def load_word_vectors(vec_file, force_rebuild=False, chunk_size=50000, dim=None, expected_dim=None):
     """
     Load a Glove/Fasttext text vectors file. The first call converts it into a float32
     .npy matrix plus a .vocab.txt word list next to it, later calls memory-map the matrix.
     When the source directory is not writable and holds no valid sidecars (a read-only
     mount), the file is parsed in memory instead of failing on the sidecar writes: no
     caching happens then, but the same words, vectors and meta are returned.
+    :param dim: expected dimension of the vectors; supply it when tokens may contain spaces
+                (then the trailing numeric fields of a headerless file cannot be told apart
+                from a numeric last word of the token on its own).
+    :param expected_dim: alias of dim.
     :return: (words, vectors, meta) with vectors of shape (len(words), dim) and meta
              holding the source signature, dim and the mean/std of all the values
     """
+    expected_dim = _validated_vector_dim(dim, expected_dim)
     stem = os.path.splitext(vec_file)[0]
     npy_file, vocab_file, meta_file = [stem + ext for ext in _WV_BINARY_EXTS]
     source = _file_signature(vec_file)
@@ -841,18 +1124,18 @@ def load_word_vectors(vec_file, force_rebuild=False, chunk_size=50000):
     if not force_rebuild and all(os.path.exists(p) for p in (npy_file, vocab_file, meta_file)):
         with open(meta_file, encoding="utf8") as f:
             meta = json.load(f)
-        if meta["source"] != source:
+        if meta["source"] != source or (expected_dim is not None and meta.get("dim") != expected_dim):
             meta = None
     if meta is None:
         try:
-            meta = _convert_word_vectors(vec_file, npy_file, vocab_file, meta_file, source, chunk_size)
+            meta = _convert_word_vectors(vec_file, npy_file, vocab_file, meta_file, source, chunk_size, expected_dim)
         except OSError as error:
             # EROFS is a plain OSError, not a PermissionError: a read-only mount raises it
             if not isinstance(error, PermissionError) and error.errno not in (errno.EACCES, errno.EPERM, errno.EROFS):
                 raise
             logger.info("Cannot write word-vector sidecars next to {} ({}), loading it in memory".format(
                 vec_file, error.strerror or error))
-            return _load_word_vectors_in_memory(vec_file, source, chunk_size)
+            return _load_word_vectors_in_memory(vec_file, source, chunk_size, expected_dim)
 
     with open(vocab_file, encoding="utf8", newline="") as f:
         words = f.read().split("\n")[:-1]
@@ -860,20 +1143,12 @@ def load_word_vectors(vec_file, force_rebuild=False, chunk_size=50000):
     return words, vectors, meta
 
 
-def _load_word_vectors_in_memory(vec_file, source, chunk_size=50000):
+def _load_word_vectors_in_memory(vec_file, source, chunk_size=50000, expected_dim=None):
     """
     Parse a vectors file without sidecars, with the same validity rules as _convert_word_vectors: rows are
     parsed in chunks of chunk_size into one preallocated float32 array, so memory stays close to the result.
     """
-    first = next(_read_vec_lines(vec_file), None)
-    if not first:
-        raise ValueError("No vectors found in {}".format(vec_file))
-    first = first.split(" ")
-    # Fasttext .vec files start with a "<count> <dim>" header line
-    has_header = len(first) == 2 and all(p.isdigit() for p in first)
-    dim = int(first[1]) if has_header else len(first) - 1
-    if dim < 1:
-        raise ValueError("No vectors found in {}".format(vec_file))
+    has_header, dim = _vector_file_layout(vec_file, expected_dim)
     n_rows = -1 if has_header else 0
     with open(vec_file, "rb") as f:
         for _ in f:
@@ -934,19 +1209,13 @@ def _read_vec_lines(vec_file):
             yield raw_line.decode("utf8", errors="replace").rstrip()
 
 
-def _convert_word_vectors(vec_file, npy_file, vocab_file, meta_file, source, chunk_size):
+def _convert_word_vectors(vec_file, npy_file, vocab_file, meta_file, source, chunk_size, expected_dim=None):
     logger.info("Converting pretrained vectors to binary format : {}...".format(vec_file))
     # A leftover metadata file would validate a half-written conversion
     if os.path.exists(meta_file):
         os.remove(meta_file)
 
-    first = next(_read_vec_lines(vec_file), None)
-    if not first:
-        raise ValueError("No vectors found in {}".format(vec_file))
-    first = first.split(" ")
-    # Fasttext .vec files start with a "<count> <dim>" header line
-    has_header = len(first) == 2 and all(p.isdigit() for p in first)
-    dim = int(first[1]) if has_header else len(first) - 1
+    has_header, dim = _vector_file_layout(vec_file, expected_dim)
     n_rows = -1 if has_header else 0
     with open(vec_file, "rb") as f:
         for _ in f:

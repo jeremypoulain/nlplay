@@ -71,7 +71,20 @@ def test_search_without_pruning_returns_validation_scores(tmp_path, sampler, sam
 def test_trials_keep_separate_checkpoints(tmp_path):
     study = tuning.create_study(pruner="none")
     study.optimize(_objective(tmp_path, keep_checkpoints=True), n_trials=2)
-    assert sorted(os.listdir(tmp_path / "trials")) == ["checkpoint_Linear_trial0.pt", "checkpoint_Linear_trial1.pt"]
+    names = sorted(os.listdir(tmp_path / "trials"))
+    assert len(names) == 2
+    assert names[0].endswith("_trial0.pt") and names[1].endswith("_trial1.pt")
+    assert names[0].removesuffix("_trial0.pt") == names[1].removesuffix("_trial1.pt")
+
+
+def test_separate_objectives_do_not_share_trial_checkpoints(tmp_path):
+    for _ in range(2):
+        study = tuning.create_study(pruner="none")
+        study.optimize(_objective(tmp_path, keep_checkpoints=True), n_trials=1)
+    names = sorted(os.listdir(tmp_path / "trials"))
+    # Trial 0 of the second objective must not overwrite trial 0 of the first.
+    assert len(names) == 2 and len(set(names)) == 2
+    assert all(name.endswith("_trial0.pt") for name in names)
 
 
 def test_pruned_trials_stop_after_the_reported_epoch(tmp_path):

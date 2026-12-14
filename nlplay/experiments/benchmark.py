@@ -8,6 +8,7 @@ import logging
 import os
 import time
 from collections.abc import Callable, Sequence
+from uuid import uuid4
 
 import numpy as np
 import pandas as pd
@@ -15,7 +16,7 @@ import torch
 from torch import nn
 
 from nlplay.features.sequence_encoders import SequenceEncoder
-from nlplay.models.pytorch.metrics import compute_metrics
+from nlplay.models.pytorch.metrics import LOWER_IS_BETTER, MONITOR_METRICS, compute_metrics
 from nlplay.models.pytorch.trainer import PytorchModelTrainer
 from nlplay.models.pytorch.utils import set_seed
 
@@ -82,17 +83,50 @@ def tokenizer_report(
     return report
 
 
-def time_to_target(history: Sequence[dict], target: float | None) -> float | None:
+def time_to_target(
+    history: Sequence[dict],
+    target: float | None,
+    lower_is_better: bool = False,
+    monitor: str | None = None,
+) -> float | None:
     """
+    :param lower_is_better: the target is reached from below, e.g. for log_loss.
+    :param monitor: trainer monitor metric giving the direction (``log_loss`` is reached with
+        ``score <= target``, the other monitors with ``score >= target``); overrides
+        lower_is_better when given.
     :returns: training seconds (evaluation excluded) until the validation score first reached target, None if it
         never did.
     """
     if target is None:
         return None
+    if isinstance(lower_is_better, str) and monitor is None:
+        # A monitor name passed positionally where the direction flag belongs.
+        monitor, lower_is_better = lower_is_better, False
+    if monitor is not None:
+        if monitor not in MONITOR_METRICS:
+            raise ValueError(f"monitor must be one of {MONITOR_METRICS}, got {monitor!r}")
+        lower_is_better = monitor in LOWER_IS_BETTER
     for entry in history:
-        if entry["score"] >= target:
+        score = entry["score"]
+        if score is None:
+            continue
+        if score <= target if lower_is_better else score >= target:
             return entry["cumulated_train_seconds"]
     return None
+
+
+def _trainer_device(trainer, trainer_kwargs) -> torch.device:
+    """Device the trainer trains on: its explicit device, else CUDA when available, else CPU.
+
+    Mirrors PytorchModelTrainer.train_evaluate so that the memory statistics are read from the
+    device the training actually used.
+    """
+    requested = getattr(trainer, "device", None)
+    if requested is None:
+        requested = trainer_kwargs.get("device") if trainer_kwargs else None
+    if requested is not None:
+        return torch.device(requested)
+    return torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
 
 def _append_rows(path: str | None, rows: Sequence[dict]) -> None:
@@ -121,25 +155,26 @@ def run_torch(
     :param build: called after seeding, returns (model, optimizer) or (model, optimizer, lr_scheduler).
     :param val_ds: selects the best epoch, reported when there is no test_ds.
     :param test_ds: reported set, so that the reported score is not the one used for model selection.
-    :param target: validation score for time_to_target.
+    :param target: validation score for time_to_target, in the direction of the trainer monitor
+        (a ``monitor="log_loss"`` trainer reaches the target from above).
     :param results_file: csv file the rows are appended to.
     :param trainer_kwargs: PytorchModelTrainer parameters, e.g. batch_size, epochs, model_output_folder.
     :returns: one row per seed.
     """
     rows = []
-    # The trainer resolves trainer_kwargs["device"] the same way, so the CUDA memory statistics below
-    # describe the device actually trained on (no CUDA peak for a CPU run on a CUDA host)
-    requested_device = trainer_kwargs.get("device")
-    device = torch.device(requested_device if requested_device is not None else
-                          "cuda" if torch.cuda.is_available() else "cpu")
-    for seed in seeds:
+    # Unique to this call: name and seed alone collide between repeated or concurrent calls
+    # sharing an output folder, whose checkpoints would overwrite each other.
+    run_id = uuid4().hex
+    monitor = trainer_kwargs.get("monitor", "accuracy")
+    for run_index, seed in enumerate(seeds):
         set_seed(seed)
         model, optimizer, *scheduler = build()
         trainer = PytorchModelTrainer(
             model, nn.CrossEntropyLoss(), optimizer, lr_scheduler=scheduler[0] if scheduler else None,
             train_ds=train_ds, val_ds=val_ds, test_ds=test_ds,
-            checkpoint_file_suffix=f"{name}_seed{seed}", **trainer_kwargs,
+            checkpoint_file_suffix=f"{run_id}_{run_index}_{name}_seed{seed}", **trainer_kwargs,
         )
+        device = _trainer_device(trainer, trainer_kwargs)
         if device.type == "cuda":
             torch.cuda.reset_peak_memory_stats(device)
         trainer.train_evaluate(seed=seed, check_dl=False)
@@ -160,7 +195,7 @@ def run_torch(
             "best_epoch": trainer.best_epoch,
             "epochs_run": len(trainer.history),
             "train_seconds": train_seconds,
-            "time_to_target": time_to_target(trainer.history, target),
+            "time_to_target": time_to_target(trainer.history, target, monitor=monitor),
             "tokens_per_second": tokens_per_second,
             "peak_vram_mb": torch.cuda.max_memory_allocated(device) / 2**20 if device.type == "cuda" else None,
             **count_parameters(model),

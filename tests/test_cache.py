@@ -1,3 +1,4 @@
+import functools
 import hashlib
 import importlib.util
 import logging
@@ -41,9 +42,31 @@ def lower_cleaner(text):
     return text.lower()
 
 
+def prefix_cleaner(text, prefix=""):
+    return prefix + text
+
+
+class PrefixCleaner:
+    def __init__(self, prefix):
+        self.prefix = prefix
+
+    def __call__(self, text):
+        return self.prefix + text
+
+
+FAIL_CLEANER = {"fail": False}
+
+
+def sometimes_failing_cleaner(text):
+    if FAIL_CLEANER["fail"]:
+        raise RuntimeError("cleaner failed")
+    return text.upper()
+
+
 @pytest.fixture(autouse=True)
 def reset_calls():
     CALLS.clear()
+    FAIL_CLEANER["fail"] = False
 
 
 def _write_csv(path, rows, header=None):
@@ -117,6 +140,78 @@ def test_preprocess_csv_caches_and_invalidates(tmp_path):
     assert CALLS == ["xyz"]
 
 
+def test_preprocess_csv_distinguishes_factory_cleaner_configurations(tmp_path):
+    # Closures from one factory share name and module source but capture different prefixes:
+    # each configuration must get its own cached output, and neither may delete the other's.
+    def make_cleaner(prefix):
+        def clean(text):
+            return prefix + text
+
+        return clean
+
+    src = _write_csv(tmp_path / "data" / "train.csv", [["hello", 0]], header=["text", "label"])
+    cache_dir = tmp_path / "cache"
+    out_a = preprocess_csv(src, make_cleaner("a:"), text_col=0, ncore=1, cache_dir=cache_dir)
+    out_b = preprocess_csv(src, make_cleaner("b:"), text_col=0, ncore=1, cache_dir=cache_dir)
+    assert pd.read_csv(out_a)["text"].tolist() == ["a:hello"]
+    assert pd.read_csv(out_b)["text"].tolist() == ["b:hello"]
+    assert out_a != out_b and os.path.exists(out_a) and os.path.exists(out_b)
+
+    # The same configuration again is an ordinary cache hit.
+    assert preprocess_csv(src, make_cleaner("a:"), text_col=0, ncore=1, cache_dir=cache_dir) == out_a
+
+    # partial() and callable instances carry their configuration the same way.
+    for cleaner_a, cleaner_b in (
+        (functools.partial(prefix_cleaner, prefix="a:"), functools.partial(prefix_cleaner, prefix="b:")),
+        (PrefixCleaner("a:"), PrefixCleaner("b:")),
+    ):
+        out = preprocess_csv(src, cleaner_a, text_col=0, ncore=1, cache_dir=cache_dir)
+        assert pd.read_csv(out)["text"].tolist() == ["a:hello"]
+        out = preprocess_csv(src, cleaner_b, text_col=0, ncore=1, cache_dir=cache_dir)
+        assert pd.read_csv(out)["text"].tolist() == ["b:hello"]
+
+    # A configuration that cannot be identified stably (an object with a default repr) is never
+    # reused: every call cleans afresh into its own file, with the correct output.
+    def make_unidentifiable(marker):
+        def clean(text):
+            return ("x:" + text) if marker is not None else text
+
+        return clean
+
+    marker = object()
+    first = preprocess_csv(src, make_unidentifiable(marker), text_col=0, ncore=1, cache_dir=cache_dir)
+    second = preprocess_csv(src, make_unidentifiable(marker), text_col=0, ncore=1, cache_dir=cache_dir)
+    assert first != second and os.path.exists(first) and os.path.exists(second)
+    assert pd.read_csv(first)["text"].tolist() == pd.read_csv(second)["text"].tolist() == ["x:hello"]
+
+
+def test_failed_preprocess_rebuild_keeps_the_last_successful_csv(tmp_path):
+    src = _write_csv(tmp_path / "data" / "train.csv", [["abc", 0]], header=["text", "label"])
+    cache_dir = tmp_path / "cache"
+    out = preprocess_csv(src, sometimes_failing_cleaner, text_col=0, ncore=1, cache_dir=cache_dir)
+    meta_file = out + ".json"
+    assert pd.read_csv(out)["text"].tolist() == ["ABC"]
+
+    # A forced rebuild whose cleaner raises leaves the previous csv and metadata untouched.
+    FAIL_CLEANER["fail"] = True
+    with pytest.raises(RuntimeError, match="cleaner failed"):
+        preprocess_csv(src, sometimes_failing_cleaner, text_col=0, ncore=1, cache_dir=cache_dir,
+                       force_rebuild=True)
+    assert os.path.exists(out) and os.path.exists(meta_file)
+    assert pd.read_csv(out)["text"].tolist() == ["ABC"]
+
+    # So does a rebuild after the source changed, until a replacement succeeds.
+    _write_csv(tmp_path / "data" / "train.csv", [["xyz", 0]], header=["text", "label"])
+    with pytest.raises(RuntimeError, match="cleaner failed"):
+        preprocess_csv(src, sometimes_failing_cleaner, text_col=0, ncore=1, cache_dir=cache_dir)
+    assert os.path.exists(out) and pd.read_csv(out)["text"].tolist() == ["ABC"]
+
+    FAIL_CLEANER["fail"] = False
+    new_out = preprocess_csv(src, sometimes_failing_cleaner, text_col=0, ncore=1, cache_dir=cache_dir)
+    assert new_out != out and pd.read_csv(new_out)["text"].tolist() == ["XYZ"]
+    assert not os.path.exists(out) and not os.path.exists(meta_file)
+
+
 def test_partition_paths_with_preprocess_func(tmp_path):
     _write_csv(tmp_path / "IMDB" / "IMDB_train.csv", [["Good", 1]], header=["sentence", "label"])
     _write_csv(tmp_path / "IMDB" / "IMDB_test.csv", [["Bad", 0]], header=["sentence", "label"])
@@ -130,6 +225,45 @@ def test_partition_paths_with_preprocess_func(tmp_path):
 
     assert ds.clear_cache() == [str(tmp_path / "preprocessed" / "IMDB")]
     assert not os.path.exists(train_csv) and os.path.exists(tmp_path / "IMDB" / "IMDB_train.csv")
+
+
+def test_clear_cache_with_a_relative_cache_dir(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    preprocessed = tmp_path / "cache" / "preprocessed" / "IMDB"
+    _write_csv(preprocessed / "train.csv", [["Good", 1]], header=["sentence", "label"])
+    _write_csv(tmp_path / "cache" / "IMDB" / "IMDB_train.csv", [["Good", 1]], header=["sentence", "label"])
+
+    ds = DSManager(DS.IMDB.value, cache_dir="cache")
+    assert ds.clear_cache(dry_run=True) == [str(preprocessed.resolve())]
+    assert preprocessed.is_dir()
+    assert ds.clear_cache() == [str(preprocessed.resolve())]
+    assert not preprocessed.exists()
+    assert (tmp_path / "cache" / "IMDB" / "IMDB_train.csv").is_file()
+
+    assert ds.clear_cache(preprocessed_only=False) == [str((tmp_path / "cache" / "IMDB").resolve())]
+    assert not (tmp_path / "cache" / "IMDB").exists()
+
+
+def test_word_vector_clear_cache_with_a_relative_cache_dir(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    manager = WordVectorsManager(WV.GLOVE_EN6B_50.value, cache_dir="cache")
+    info = manager.get_wv_info()
+    folder = Path(info["wv_folder"])
+    folder.mkdir(parents=True)
+    vec_file = Path(info["wv_file_path"])
+    vec_file.write_text("word 1 2\n", encoding="utf8")
+    stem = os.path.splitext(str(vec_file))[0]
+    for ext in (".npy", ".vocab.txt", ".meta.json"):
+        Path(stem + ext).write_bytes(b"x")
+
+    expected = [str(Path(str(stem) + ext).resolve()) for ext in (".npy", ".vocab.txt", ".meta.json")]
+    assert manager.clear_cache(dry_run=True) == expected
+    assert all(Path(path).exists() for path in expected)
+    assert manager.clear_cache() == expected
+    assert not any(Path(path).exists() for path in expected) and vec_file.is_file()
+
+    assert manager.clear_cache(binary_only=False) == [str(vec_file.resolve())]
+    assert not vec_file.exists()
 
 
 needs_parquet = pytest.mark.skipif(
@@ -473,6 +607,41 @@ def test_load_word_vectors_fasttext_header_and_errors(tmp_path):
         load_word_vectors(str(empty_file))
 
 
+def test_load_word_vectors_space_containing_token_in_first_row(tmp_path):
+    # The finding's case: the first token holds a space, so counting its fields
+    # would infer 3 dimensions and reject the second row.
+    vec_file = tmp_path / "glove.txt"
+    vec_file.write_text("new york 1 2\nhello 3 4\n", encoding="utf8")
+    words, vectors, meta = load_word_vectors(str(vec_file))
+    assert words == ["new york", "hello"] and meta["dim"] == 2
+    assert vectors.tolist() == [[1, 2], [3, 4]]
+
+    # Neighboring order (space token later) and a purely numeric token keep working.
+    vec_file = tmp_path / "glove2.txt"
+    vec_file.write_text("hello 3 4\nnew york 1 2\n123 0.1 0.2\n", encoding="utf8")
+    words, vectors, meta = load_word_vectors(str(vec_file))
+    assert words == ["hello", "new york", "123"] and meta["dim"] == 2
+    np.testing.assert_allclose(vectors, [[3, 4], [1, 2], [0.1, 0.2]])
+
+    # A token ending in a numeric word is only distinguishable with the dimension supplied.
+    vec_file = tmp_path / "glove3.txt"
+    vec_file.write_text("route 66 1 2\nroad 77 3 4\n", encoding="utf8")
+    words, vectors, meta = load_word_vectors(str(vec_file), dim=2)
+    assert words == ["route 66", "road 77"] and meta["dim"] == 2
+    assert vectors.tolist() == [[1, 2], [3, 4]]
+    # The expected_dim alias reconverts a binary cache built with another dimension.
+    words, vectors, meta = load_word_vectors(str(vec_file), expected_dim=3)
+    assert words == ["route", "road"] and vectors.tolist() == [[66, 1, 2], [77, 3, 4]]
+
+    # A supplied dimension conflicting with a fastText header is refused.
+    vec_file = tmp_path / "wiki.vec"
+    vec_file.write_text("1 2\nhello 1 2\n", encoding="utf8")
+    with pytest.raises(ValueError, match="dimension"):
+        load_word_vectors(str(vec_file), dim=3)
+    with pytest.raises(ValueError, match="positive integer"):
+        load_word_vectors(str(vec_file), dim=0)
+
+
 def test_read_word_vectors_uses_binary_cache(tmp_path):
     vec_file = tmp_path / "glove.txt"
     vec_file.write_text(GLOVE, encoding="utf8")
@@ -545,6 +714,32 @@ def test_in_memory_word_vectors_match_the_converted_sidecars(tmp_path, chunk_siz
     for key in ("mean", "std"):
         assert meta[key] == pytest.approx(expected_meta[key])
 
+
+
+@pytest.mark.parametrize(
+    "text, kwargs, expected_words",
+    [
+        # A spaced token on the first line: the dimension comes from the trailing numeric fields
+        ("new york 1 2 3\nthe 4 5 6\n", {}, ["new york", "the"]),
+        # A token ending in a number: only the supplied dimension can split it
+        ("top 10 1 2 3\nthe 4 5 6\n", {"dim": 3}, ["top 10", "the"]),
+    ],
+)
+def test_read_only_word_vectors_infer_the_dimension_like_the_conversion(tmp_path, text, kwargs, expected_words):
+    readable, writable = tmp_path / "ro", tmp_path / "rw"
+    readable.mkdir(), writable.mkdir()
+    (readable / "v.txt").write_text(text, encoding="utf8")
+    (writable / "v.txt").write_text(text, encoding="utf8")
+    expected = load_word_vectors(str(writable / "v.txt"), **kwargs)
+    os.chmod(readable, 0o555)
+    try:
+        words, vectors, meta = load_word_vectors(str(readable / "v.txt"), **kwargs)
+    finally:
+        os.chmod(readable, 0o755)
+    assert not os.path.exists(readable / "v.npy")
+    assert words == expected[0] == expected_words
+    np.testing.assert_array_equal(vectors, np.asarray(expected[1]))
+    assert meta["dim"] == expected[2]["dim"] == 3
 
 def test_cache_manager_size_and_clear(tmp_path):
     (tmp_path / "IMDB").mkdir()
