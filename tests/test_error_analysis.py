@@ -341,15 +341,15 @@ def test_overlapping_classes_ranks_planted_overlaps():
 def test_optional_dependency_loaders_name_the_explore_extra(monkeypatch):
     table = _table()
     monkeypatch.setitem(sys.modules, "cleanlab", None)
-    with pytest.raises(ImportError, match=r'pip install "nlplay\[explore\]"'):
+    with pytest.raises(ImportError, match=r'pip install "nlplay-ml\[explore\]"'):
         error_analysis._cleanlab()
-    with pytest.raises(ImportError, match=r'pip install "nlplay\[explore\]"'):
+    with pytest.raises(ImportError, match=r'pip install "nlplay-ml\[explore\]"'):
         label_issues(table)
 
     monkeypatch.setitem(sys.modules, "embedding_atlas", None)
-    with pytest.raises(ImportError, match=r'pip install "nlplay\[explore\]"'):
+    with pytest.raises(ImportError, match=r'pip install "nlplay-ml\[explore\]"'):
         error_analysis._embedding_atlas()
-    with pytest.raises(ImportError, match=r'pip install "nlplay\[explore\]"'):
+    with pytest.raises(ImportError, match=r'pip install "nlplay-ml\[explore\]"'):
         explore(table)
 
 

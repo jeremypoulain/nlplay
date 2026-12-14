@@ -2,16 +2,17 @@
 
 Requirements: Python >= 3.10, PyTorch >= 2.4 and scikit-learn >= 1.6, see `pyproject.toml` / `requirements.txt` for the other lower bounds.
 
-From PyPI (the core install pulls in PyTorch and scikit-learn; pick your PyTorch CUDA build first, see below):
+From PyPI, where the package is published as `nlplay-ml` and imported as `nlplay` (the core install pulls in
+PyTorch and scikit-learn; pick your PyTorch CUDA build first, see below):
 
 ```bash
-pip install nlplay             # core: sklearn + PyTorch classifiers, datasets, features
-pip install "nlplay[hf]"       # transformers / sentence-transformers / tokenizers / Hugging Face Hub downloads
-pip install "nlplay[tuning]"   # Optuna hyperparameter search (nlplay.experiments.tuning)
-pip install "nlplay[explore]"  # cleanlab label-quality scoring and Embedding Atlas error exploration
-pip install "nlplay[fasttext]" # scikit-learn FastText wrapper (source build, see [fastText](fasttext.md))
-pip install "nlplay[sru]"      # ninja, for the SRU / SRU++ kernels compiled on first use
-pip install "nlplay[dev]"      # pytest, pytest-cov and ruff, for the test suite and the lint
+pip install nlplay-ml              # core: sklearn + PyTorch classifiers, datasets, features
+pip install "nlplay-ml[hf]"        # transformers / sentence-transformers / tokenizers / Hugging Face Hub downloads
+pip install "nlplay-ml[tuning]"    # Optuna hyperparameter search (nlplay.experiments.tuning)
+pip install "nlplay-ml[explore]"   # cleanlab label-quality scoring and Embedding Atlas error exploration
+pip install "nlplay-ml[fasttext]"  # scikit-learn FastText wrapper (source build, see [fastText](fasttext.md))
+pip install "nlplay-ml[sru]"       # ninja, for the SRU / SRU++ kernels compiled on first use
+pip install "nlplay-ml[dev]"       # pytest, pytest-cov and ruff, for the test suite and the lint
 ```
 
 From a clone (development: every dependency, the test suite and the training scripts):
@@ -24,7 +25,7 @@ pip install -e . --no-deps   # nlplay itself, editable, its dependencies came wi
 ```
 
 The wheel is pure Python: the SRU native kernels (`sru_cpu_impl.cpp`, `sru_cuda_kernel.cu`) are compiled on first
-use, which needs `ninja` (`pip install "nlplay[sru]"`, and its executable on the `PATH`) and a C++ compiler, plus the CUDA toolkit matching your PyTorch
+use, which needs `ninja` (`pip install "nlplay-ml[sru]"`, and its executable on the `PATH`) and a C++ compiler, plus the CUDA toolkit matching your PyTorch
 build for GPU execution. Without them SRU still runs, on a pure-PyTorch loop over the time steps: silently for CPU
 inference, with one warning on GPU, where that loop is about 100x slower than the kernel (see the SRU
 [README](https://github.com/jeremypoulain/nlplay/blob/master/nlplay/models/pytorch/classifiers/sru/README.md)).

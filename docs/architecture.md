@@ -57,7 +57,7 @@ Importing `nlplay` must not import PyTorch, transformers or an optional extra. P
 re-export their public names through `nlplay.utils.lazy_exports`, which imports a module on first access only.
 Optional dependencies go through a lazy loader (`_huggingface_hub` in `nlplay/data/cache.py`, `_tokenizers`,
 `_fasttext`, `_optuna`) that raises an `ImportError` naming the extra to install, for example
-`pip install "nlplay[hf]"`. Everything else is imported at module scope.
+`pip install "nlplay-ml[hf]"`. Everything else is imported at module scope.
 
 ## SRU and SRU++ kernels
 

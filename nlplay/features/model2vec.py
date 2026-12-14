@@ -43,7 +43,7 @@ def load_static_embeddings(model_name, *, revision=None, local_files_only=False)
     except ImportError as error:
         raise ImportError(
             "Model2VecEncoder requires huggingface_hub, safetensors and tokenizers: "
-            'pip install "nlplay[hf]"'
+            'pip install "nlplay-ml[hf]"'
         ) from error
 
     folder = Path(model_name)

@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING
 import numpy as np
 
 if TYPE_CHECKING:
-    # Type only: tokenizers is optional (nlplay[hf] extra) and imported lazily in _tokenizers().
+    # Type only: tokenizers is optional (nlplay-ml[hf] extra) and imported lazily in _tokenizers().
     from tokenizers import Tokenizer
 
 PAD_TOKEN = "<pad>"
@@ -19,12 +19,12 @@ UNK_TOKEN = "<unk>"
 
 
 def _tokenizers():
-    # tokenizers is optional (nlplay[hf] extra): WordEncoder must import and run without it, only
+    # tokenizers is optional (nlplay-ml[hf] extra): WordEncoder must import and run without it, only
     # ByteBPEEncoder needs it (see nlplay.experiments.tuning._optuna for the same pattern).
     try:
         import tokenizers
     except ImportError as error:
-        raise ImportError('ByteBPEEncoder requires tokenizers: pip install "nlplay[hf]"') from error
+        raise ImportError('ByteBPEEncoder requires tokenizers: pip install "nlplay-ml[hf]"') from error
     return tokenizers
 
 

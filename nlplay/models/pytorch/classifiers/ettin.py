@@ -37,7 +37,7 @@ def load_pretrained_encoder(model_name: str = DEFAULT_MODEL):
         from transformers import AutoModel, AutoTokenizer
     except ImportError as error:
         raise ImportError(
-            'EttinClassifier needs transformers >= 5.16 to load pretrained weights: pip install "nlplay[hf]"'
+            'EttinClassifier needs transformers >= 5.16 to load pretrained weights: pip install "nlplay-ml[hf]"'
         ) from error
     tokenizer = AutoTokenizer.from_pretrained(model_name)
     encoder = AutoModel.from_pretrained(model_name, attn_implementation="sdpa", use_kernels=False)

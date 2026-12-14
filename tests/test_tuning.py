@@ -153,7 +153,7 @@ def test_unknown_sampler_or_pruner_is_rejected():
 
 def test_missing_optuna_has_an_actionable_error(monkeypatch):
     monkeypatch.setitem(sys.modules, "optuna", None)
-    with pytest.raises(ImportError, match=r'pip install "nlplay\[tuning\]"'):
+    with pytest.raises(ImportError, match=r'pip install "nlplay-ml\[tuning\]"'):
         tuning.create_study()
 
 

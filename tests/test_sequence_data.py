@@ -28,7 +28,7 @@ TEXTS = [
 
 
 needs_tokenizers = pytest.mark.skipif(
-    importlib.util.find_spec("tokenizers") is None, reason="tokenizers (nlplay[hf]) is not installed"
+    importlib.util.find_spec("tokenizers") is None, reason="tokenizers (nlplay-ml[hf]) is not installed"
 )
 
 

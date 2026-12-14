@@ -1,6 +1,6 @@
 """
 Hyperparameter search of PytorchModelTrainer and scikit-learn models with Optuna (optional dependency,
-the nlplay[tuning] extra).
+the nlplay-ml[tuning] extra).
 
 The datasets are built once, outside of the objective. Each trial builds its model and optimizer from the
 values the trial suggests, trains it on the train split with a fixed seed, and returns the best validation
@@ -37,7 +37,7 @@ def _optuna():
     try:
         import optuna
     except ImportError as error:
-        raise ImportError('nlplay.experiments.tuning requires optuna: pip install "nlplay[tuning]"') from error
+        raise ImportError('nlplay.experiments.tuning requires optuna: pip install "nlplay-ml[tuning]"') from error
     return optuna
 
 

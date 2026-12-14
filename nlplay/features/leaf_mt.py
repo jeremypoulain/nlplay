@@ -37,7 +37,7 @@ def load_leaf_mt(model_name, *, device, revision, local_files_only, model_kwargs
     try:
         from sentence_transformers import SentenceTransformer
     except ImportError as error:
-        raise ImportError('LeafMTEncoder requires sentence-transformers>=5.0: pip install "nlplay[hf]"') from error
+        raise ImportError('LeafMTEncoder requires sentence-transformers>=5.0: pip install "nlplay-ml[hf]"') from error
 
     # Hub kernels are off: transformers >= 5.x enables them by default, which needs the kernels package and
     # fails on GPUs older than sm70 for its rotary variants. A caller's explicit use_kernels still wins.

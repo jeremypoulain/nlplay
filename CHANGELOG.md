@@ -5,15 +5,16 @@ All notable changes to nlplay are documented here, following
 
 ## [0.1.0] - Unreleased
 
-First public release on PyPI.
+First public release on PyPI, as `nlplay-ml` (`pip install nlplay-ml`, `import nlplay`): the name `nlplay` is
+too close to an existing PyPI project for PyPI to accept it.
 
 ### Added
 
 - Packaging: `pyproject.toml` (MIT license, `nlplay.__version__`), package data
   (`cache_config.yml`, SRU C++/CUDA sources), `LICENSE` and `NOTICE` attributions.
-- Optional extras: `nlplay[hf]` (transformers, sentence-transformers, tokenizers,
-  huggingface_hub, safetensors), `nlplay[tuning]` (Optuna), `nlplay[fasttext]`
-  (source-only fastText), `nlplay[dev]` (pytest), `nlplay[all]`.
+- Optional extras: `nlplay-ml[hf]` (transformers, sentence-transformers, tokenizers,
+  huggingface_hub, safetensors), `nlplay-ml[tuning]` (Optuna), `nlplay-ml[fasttext]`
+  (source-only fastText), `nlplay-ml[dev]` (pytest), `nlplay-ml[all]`.
 - GitHub Actions: CPU test suite on pull requests, trusted-publishing release on `v*` tags
   (tests and a tag/version check first), manual TestPyPI rehearsal workflow.
 - Cross-validation for the PyTorch models: `nlplay.experiments.cross_validate_torch` trains one model per
@@ -21,7 +22,7 @@ First public release on PyPI.
 - Dataset report: `nlplay.data.dataset_report` summarises a text classification dataset per partition and across
   partitions (class balance, lengths, vocabulary and OOV rate, leakage, warnings, optional length histogram).
 - Error analysis: `nlplay.experiments` prediction tables from cross-validation with confusion, length and
-  truncation diagnostics, cleanlab label-quality scoring, and Embedding Atlas exploration (optional `nlplay[explore]`).
+  truncation diagnostics, cleanlab label-quality scoring, and Embedding Atlas exploration (optional `nlplay-ml[explore]`).
 - SRU and SRU++ run on a GPU without the CUDA toolkit: when the kernel cannot be built they log a warning once and use a
   pure-PyTorch recurrence, with the same results but about 100x slower (`NLPLAY_SRU_PYTHON=1` forces it).
 - Documentation in `docs/`: installation, models, datasets, tools, training scripts, fastText, and an
@@ -200,7 +201,7 @@ against it needs these updates:
   JSON format (`NNDatasetGenerator`); existing `tokenizer.json` files still load.
 - The scikit-learn training scripts (`skl_nbsvm_train_script.py`, `skl_sgdlinear_train_script.py`) search their
   hyperparameters with Optuna through `nlplay.experiments.tuning` instead of hyperopt, which is no longer a
-  dependency of the scripts: install `nlplay[tuning]` to run them.
+  dependency of the scripts: install `nlplay-ml[tuning]` to run them.
 - Checkpoints are now saved under a model-specific filename, `checkpoint_<ModelClass>[_<suffix>].pt`, instead
   of the shared `checkpoint_.pt`: find the new file through `trainer.checkpoint_path` and use
   `checkpoint_file_suffix` to separate runs of the same model.
@@ -228,5 +229,5 @@ against it needs these updates:
 
 ### Documentation
 
-- Readme ready for PyPI: absolute logo URLs, `pip install nlplay[...]` extras, a
+- Readme ready for PyPI: absolute logo URLs, `pip install nlplay-ml[...]` extras, a
   dedicated fastText section; the to-do list moves to `ROADMAP.md`.

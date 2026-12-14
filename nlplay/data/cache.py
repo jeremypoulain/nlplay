@@ -40,13 +40,13 @@ _ARCHIVE_SUFFIXES = {".gz", ".zip", ".tar"}
 
 
 def _huggingface_hub():
-    # huggingface_hub is optional (the nlplay[hf] extra): importing this module must not require it,
+    # huggingface_hub is optional (the nlplay-ml[hf] extra): importing this module must not require it,
     # only the Hub-backed dataset downloads do (see nlplay.experiments.tuning._optuna, same pattern).
     try:
         from huggingface_hub import HfApi, hf_hub_download
     except ImportError as error:
         raise ImportError(
-            'Downloading datasets from the Hugging Face Hub requires huggingface_hub: pip install "nlplay[hf]"'
+            'Downloading datasets from the Hugging Face Hub requires huggingface_hub: pip install "nlplay-ml[hf]"'
         ) from error
     return HfApi, hf_hub_download
 
@@ -616,7 +616,7 @@ def _read_hf_split(hf, split, download_dir):
         revision = hf.get("revision", _HF_PARQUET_REVISION)
         if importlib.util.find_spec("pyarrow") is None and importlib.util.find_spec("fastparquet") is None:
             # Checked before any download: pandas' own error does not name the extra to install
-            raise ImportError(f'Reading the parquet files of {repo} requires pyarrow: pip install "nlplay[hf]"')
+            raise ImportError(f'Reading the parquet files of {repo} requires pyarrow: pip install "nlplay-ml[hf]"')
         prefix = f"{hf.get('config', 'default')}/{split}/"
         repo_files = HfApi().list_repo_files(repo, repo_type="dataset", revision=revision)
         files = sorted(f for f in repo_files if f.startswith(prefix) and f.endswith(".parquet"))

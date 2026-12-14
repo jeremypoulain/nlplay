@@ -32,7 +32,7 @@ downloads. `scripts/` holds runnable training examples on IMDB, `tests/` the pyt
   (`_huggingface_hub` in `nlplay/data/cache.py`, `_tokenizers`, `_fasttext`, `_optuna`, the SRU `_lazy_load_*`
   functions, `nlplay.utils.lazy_exports` for package re-exports) and document the reason when it is not obvious.
 - An optional dependency missing at call time raises an `ImportError` naming the extra to install, for example
-  `pip install "nlplay[hf]"`.
+  `pip install "nlplay-ml[hf]"`.
 - Group imports as standard library, third-party packages, and local project modules.
 
 ## Library conventions

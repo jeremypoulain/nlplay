@@ -342,7 +342,7 @@ def test_word_vector_clear_cache_with_a_relative_cache_dir(tmp_path, monkeypatch
 
 
 needs_parquet = pytest.mark.skipif(
-    importlib.util.find_spec("pyarrow") is None, reason="pyarrow (nlplay[hf]) is not installed"
+    importlib.util.find_spec("pyarrow") is None, reason="pyarrow (nlplay-ml[hf]) is not installed"
 )
 
 
@@ -360,7 +360,7 @@ def _fake_hub(monkeypatch, splits):
         splits[file.split("/")[1]].to_parquet(path)
         return str(path)
 
-    # huggingface_hub is imported lazily (nlplay[hf] extra): patch the loader boundary.
+    # huggingface_hub is imported lazily (nlplay-ml[hf] extra): patch the loader boundary.
     monkeypatch.setattr("nlplay.data.cache._huggingface_hub", lambda: (FakeHfApi, download))
 
 
@@ -553,7 +553,7 @@ def test_hf_download_names_the_extra_when_pyarrow_is_missing(tmp_path, monkeypat
         importlib.util, "find_spec",
         lambda name, *args: None if name in ("pyarrow", "fastparquet") else real_find_spec(name, *args),
     )
-    with pytest.raises(ImportError, match=r"nlplay\[hf\]"):
+    with pytest.raises(ImportError, match=r"nlplay-ml\[hf\]"):
         DSManager(DS.AG_NEWS.value, cache_dir=tmp_path).get_partition_paths()
 
 @pytest.mark.parametrize("archive_state", ["missing", "corrupt", "complete"])
