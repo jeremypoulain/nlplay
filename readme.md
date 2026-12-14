@@ -32,12 +32,53 @@
 
 ## What's inside
 
-- **scikit-learn models**: tf-idf + linear models, NB-SVM, fastText, and a frozen LEAF-MT encoder with logistic regression.
-- **PyTorch models**, trained by one shared trainer: fastText, DAN, TextCNN, CharCNN, DPCNN, LEAM, EXAM, QRNN, SRU and SRU++ (with C++ and CUDA kernels), minGRU and minLSTM, ESIM, modern encoders trained from scratch, and the pretrained Ettin encoders.
-- **Sentence embeddings**: LEAF-MT and other Sentence-Transformers models, Model2Vec, SIF, uSIF.
-- **Training tools**: early stopping, LR range test, mixed precision, temperature and SMART calibration, extra optimizers, losses and activations.
-- **Datasets**: IMDB, SST-2, AG News, Yelp, Amazon, DBpedia, TREC, 20 Newsgroups, SNLI, Quora and more, downloaded from pinned Hugging Face revisions and cached.
-- **Experiment tools**: dataset report, cross-validation, error analysis with cleanlab and Embedding Atlas, Optuna search.
+**Text classification with scikit-learn**
+- TF-IDF n-grams + SGD linear model (logistic regression, linear SVM, modified Huber)
+- NB-SVM (Naive Bayes features + SVM, Wang & Manning 2012)
+- fastText supervised classifier (scikit-learn wrapper of Meta's fastText)
+- LEAF-MT sentence embeddings + logistic regression (frozen MongoDB encoder, CPU or GPU)
+
+**Text classification with PyTorch**, all trained by one shared `PytorchModelTrainer`
+- Bag-of-words and linear: fastText, HashedFastText (hashed n-grams, hierarchical softmax), NBSVM++, linear softmax
+  and linear SVM on sparse TF-IDF (averaged SGD, the counterpart of scikit-learn's `SGDClassifier`)
+- Word-embedding models: DAN (Deep Averaging Network), SWEM, MLP with configurable pooling
+- Convolutional networks: TextCNN (Kim 2014), CharCNN (character-level, Zhang et al. 2015), DPCNN, TextRCNN,
+  AttentiveConvNet
+- Label-attention and interaction models: LEAM, EXAM
+- Recurrent networks: LSTM / BiLSTM, GRU / BiGRU, QRNN, SRU and SRU++ (C++ and CUDA kernels), minGRU and minLSTM
+  (parallel scan, plus pre-norm residual block variants)
+- Transformer encoders trained from scratch: ModernEncoder (NeoBERT and ModernBERT recipes)
+- Pretrained encoders: Ettin (ModernBERT-recipe encoders, 17M to 1B parameters), frozen or fine-tuned
+- Sentence pairs (natural language inference, paraphrase, answer selection): ESIM, cross-encoder and bi-encoder
+
+**Sentence embeddings**
+- LEAF-MT (MongoDB mdbr-leaf-mt) with dimension truncation and binary export
+- Sentence-Transformers presets: Harrier-270M, E5-base-v2, multilingual E5-large-instruct, BGE-base-en-v1.5,
+  BGE-M3, GTE-ModernBERT-base
+- Model2Vec static embeddings (POTION), SIF and uSIF
+
+**Training tools**
+- Early stopping, best-epoch checkpoints, LR range test (learning rate finder), mixed precision (float16,
+  bfloat16), gradient accumulation, length-bucketed batching
+- Probability calibration: temperature scaling and SMART, with reliability diagrams and ECE
+- Optimizers: AdaBelief, AdaBound, DiffGrad, Lookahead, Prodigy, QHAdam, RAdam, Ranger, Schedule-Free AdamW and
+  SGD, linear and cosine schedules
+- Losses: focal loss, label smoothing, multiclass hinge, modified Huber, one-vs-rest, supervised contrastive loss
+- Activations: Mish, Swish / SiLU, HardSwish, Squared ReLU, FTSwishPlus, LiSHT, TRelu
+
+**Datasets and word vectors**, downloaded from pinned Hugging Face revisions and cached
+- Sentiment analysis: IMDB, SST-2, MR (movie reviews), Yelp Review Polarity and Full, Amazon Review Polarity and Full
+- Topic and question classification: AG News, DBpedia, Yahoo Answers, Sogou News, 20 Newsgroups, TREC-6, TREC-50
+- Sentence pairs: SNLI, Quora Question Pairs, SciTail, WikiQA
+- Pretrained word vectors: GloVe (6B 50d to 300d, 840B 300d), fastText (English wiki-news and Common Crawl, with
+  and without subwords, and the Wikipedia vectors of any language), checked against pinned sha256 hashes
+
+**Experiment tools**
+- Dataset report (EDA for text classification): class balance, token lengths, out-of-vocabulary rate, train/test
+  leakage, suggested `max_len`
+- Stratified k-fold cross-validation with out-of-fold predictions
+- Error analysis: confusion pairs, accuracy by length, cleanlab label-quality scores, Embedding Atlas exploration
+- Benchmark runners and Optuna hyperparameter search (TPE, Gaussian process, Hyperband pruning)
 
 The full list, with the paper and source of every model, is in [docs/models.md](https://github.com/jeremypoulain/nlplay/blob/master/docs/models.md).
 
