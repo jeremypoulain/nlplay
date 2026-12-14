@@ -10,24 +10,31 @@ from sklearn.metrics import accuracy_score
 from sklearn.model_selection import KFold
 from sklearn.model_selection import cross_val_score
 from sklearn.pipeline import Pipeline
+from nlplay.data.cache import DSManager, DS
 from nlplay.features.text_cleaner import base_cleaner
 from nlplay.utils.parlib import parallelApply
 
 if __name__ == "__main__":
 
-    train_csv = "../nlplay/data_cache/IMDB/IMDB_train.csv"
-    test_csv = "../nlplay/data_cache//IMDB/IMDB_test.csv"
+    # Text cleaning, when use_preprocessed_cache is True the cleaned csv files are
+    # cached on disk after the first run and loaded directly on the next ones
+    use_preprocessed_cache = True
+    train_csv, val_csv, test_csv = DSManager(DS.IMDB.value).get_partition_paths(
+        base_cleaner if use_preprocessed_cache else None
+    )
 
     # Data preparation
     df_train = pd.read_csv(train_csv)
     df_train = df_train.sample(frac=1)
     df_test = pd.read_csv(test_csv)
-    df_train[df_train.columns[0]] = parallelApply(
-        df_train[df_train.columns[0]], base_cleaner, 3
-    )
-    df_test[df_test.columns[0]] = parallelApply(
-        df_test[df_test.columns[0]], base_cleaner, 3
-    )
+    if not use_preprocessed_cache:
+        df_train[df_train.columns[0]] = parallelApply(
+            df_train[df_train.columns[0]], base_cleaner, 3
+        )
+    if not use_preprocessed_cache:
+        df_test[df_test.columns[0]] = parallelApply(
+            df_test[df_test.columns[0]], base_cleaner, 3
+        )
 
     # Train/test set creation
     X_train = df_train[df_train.columns[0]].tolist()
