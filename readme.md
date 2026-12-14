@@ -6,6 +6,14 @@
 </div>
 
 <p align="center">
+  <a href="https://pypi.org/project/nlplay/"><img src="https://img.shields.io/pypi/v/nlplay?logo=pypi&amp;logoColor=white" alt="PyPI version"/></a>
+  <a href="https://github.com/jeremypoulain/nlplay/actions/workflows/tests.yml"><img src="https://github.com/jeremypoulain/nlplay/actions/workflows/tests.yml/badge.svg?branch=master" alt="Tests"/></a>
+  <a href="https://github.com/jeremypoulain/nlplay/actions/workflows/audit.yml"><img src="https://github.com/jeremypoulain/nlplay/actions/workflows/audit.yml/badge.svg?branch=master" alt="Dependency audit"/></a>
+  <a href="https://github.com/jeremypoulain/nlplay/blob/master/LICENSE"><img src="https://img.shields.io/badge/License-MIT-green" alt="License: MIT"/></a>
+  <a href="https://github.com/astral-sh/ruff"><img src="https://img.shields.io/badge/code%20style-ruff-D7FF64?logo=ruff&amp;logoColor=black" alt="Ruff"/></a>
+</p>
+
+<p align="center">
   <a href="#installation"><img src="https://img.shields.io/badge/Python-%3E%3D3.10-3776AB?logo=python&amp;logoColor=white" alt="Python ≥ 3.10"/></a>
   <a href="#installation"><img src="https://img.shields.io/badge/PyTorch-%3E%3D2.4-EE4C2C?logo=pytorch&amp;logoColor=white" alt="PyTorch ≥ 2.4"/></a>
   <a href="https://github.com/jeremypoulain/nlplay/stargazers"><img src="https://img.shields.io/github/stars/jeremypoulain/nlplay?logo=github" alt="Stars"/></a>
