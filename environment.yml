@@ -26,6 +26,7 @@ dependencies:
     - transformers>=5.16
     - sentence-transformers>=5.2
     - huggingface_hub>=1.5
+    - pyarrow>=14
     - safetensors>=0.8
     - optuna>=4.0
     - hyperopt>=0.2.7

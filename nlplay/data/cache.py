@@ -16,6 +16,7 @@ from tempfile import TemporaryDirectory
 
 import numpy as np
 import pandas as pd
+from huggingface_hub import HfApi, hf_hub_download
 
 from nlplay.features import text_expressions
 from nlplay.utils import utils
@@ -113,10 +114,14 @@ class DS(Enum):
     DBPEDIA = "DBPEDIA"
     IMDB = "IMDB"
     MR = "MR"
+    QUORA = "QUORA"
+    SCITAIL = "SCITAIL"
+    SNLI = "SNLI"
     SOGOU = "SOGOU"
     SST2 = "SST2"
     TREC_6 = "TREC_6"
     TREC_50 = "TREC_50"
+    WIKIQA = "WIKIQA"
     YAHOO = "YAHOO"
     YELP_FULL = "YELP_FULL"
     YELP_POLARITY = "YELP_POLARITY"
@@ -267,7 +272,7 @@ class DSManager(object):
                 else preprocess_csv(
                     path,
                     preprocess_func,
-                    text_col=ds_nfo["text_col"],
+                    text_col=ds_nfo["text_cols"],
                     header=ds_nfo["header"],
                     ncore=preprocess_ncore,
                     cache_dir=self._get_preprocessed_folder(),
@@ -302,11 +307,12 @@ class DSManager(object):
         root_key = "datasets"
         cache_dir = self._get_data_folder()
 
-        url = self.cfg[root_key][self.dataset_name]["url"]
-        src = self.cfg[root_key][self.dataset_name]["type_url"]
-        dl_fname = self.cfg[root_key][self.dataset_name]["name"]
+        ds_cfg = self.cfg[root_key][self.dataset_name]
+        url = ds_cfg.get("url")
+        src = ds_cfg["type_url"]
+        dl_fname = ds_cfg["name"]
 
-        fsize = self.cfg[root_key][self.dataset_name]["size"]
+        fsize = ds_cfg.get("size", -1)
         filename = dl_fname.split(".")[0]
         dest_folder = os.path.join(cache_dir, filename)
         dest_file = os.path.join(dest_folder, dl_fname)
@@ -315,6 +321,9 @@ class DSManager(object):
             header = None
         text_col = self.cfg[root_key][self.dataset_name]["text_col"]
         lbl_col = self.cfg[root_key][self.dataset_name]["lbl_col"]
+        # Second sentence column of the pair datasets (SNLI, QUORA...), None otherwise
+        text_pair_col = ds_cfg.get("text_pair_col")
+        text_cols = text_col if text_pair_col is None else [text_col, text_pair_col]
         train_file_name = self.cfg[root_key][self.dataset_name]["train_file"]
         test_file_name = self.cfg[root_key][self.dataset_name]["test_file"]
         val_file_name = self.cfg[root_key][self.dataset_name]["val_file"]
@@ -346,7 +355,10 @@ class DSManager(object):
             "dl_dest_file": dest_file,
             "header": header,
             "text_col": text_col,
+            "text_pair_col": text_pair_col,
+            "text_cols": text_cols,
             "lbl_col": lbl_col,
+            "hf": ds_cfg.get("hf"),
             "train_file_name": train_file_name,
             "test_file_name": test_file_name,
             "val_file_name": val_file_name,
@@ -375,6 +387,13 @@ class DSManager(object):
         partitions = [info[key] for key in ("train_file_name", "test_file_name", "val_file_name") if info[key]]
         with TemporaryDirectory(dir=folder) as staging:
             staging = Path(staging)
+            if info["dl_src"] == "hf":
+                # Written in their final layout, no reformatting needed
+                _build_hf_dataset(info, staging)
+                _require_cache_files([staging / name for name in partitions], info["hf"]["repo"])
+                for path in staging.iterdir():
+                    os.replace(path, folder / path.name)
+                return
             if archive.suffix in _ARCHIVE_SUFFIXES:
                 _prepare_archive(info, archive, staging, force_dl, partitions)
             else:
@@ -447,17 +466,113 @@ class DSManager(object):
             logging.info("Aggregation of text columns completed!")
 
 
-def _join_text_columns(df, cols):
+def _join_text_columns(df, cols, unescape_newlines=True):
     """
     Concatenate text columns row-wise. Missing fields count as empty strings rather than
     turning the whole row into NaN, and the escaped "\\n" line breaks of the
     Zhang et al. csv files are replaced by spaces.
+    :param cols: column positions, or column names.
     """
-    text = df[df.columns[cols[0]]].fillna("").astype(str)
+    cols = [df.columns[col] if isinstance(col, int) else col for col in cols]
+    text = df[cols[0]].fillna("").astype(str)
     for col in cols[1:]:
-        part = df[df.columns[col]].fillna("").astype(str)
+        part = df[col].fillna("").astype(str)
         text = text.where(part == "", text + " " + part)
-    return text.str.replace("\\n", " ", regex=False).str.strip()
+    if unescape_newlines:
+        text = text.str.replace("\\n", " ", regex=False)
+    return text.str.strip()
+
+
+_HF_PARQUET_REVISION = "refs/convert/parquet"
+_PARTITIONS = (("train", "train_file_name"), ("test", "test_file_name"), ("val", "val_file_name"))
+
+
+def _read_hf_split(hf, split, download_dir):
+    """
+    Read one split of a Hugging Face Hub dataset: the parquet files the Hub converts every
+    dataset to, or the raw files listed under hf["files"] for the repos without that conversion.
+    """
+    repo = hf["repo"]
+    if "files" in hf:
+        revision = hf.get("revision", "main")
+        files = [hf["files"][split]]
+    else:
+        revision = hf.get("revision", _HF_PARQUET_REVISION)
+        prefix = f"{hf.get('config', 'default')}/{split}/"
+        repo_files = HfApi().list_repo_files(repo, repo_type="dataset", revision=revision)
+        files = sorted(f for f in repo_files if f.startswith(prefix) and f.endswith(".parquet"))
+        if not files:
+            # A "partial-<split>" folder means the Hub converted only the first rows
+            raise FileNotFoundError(f"No parquet files for split {split} of {repo} ({prefix})")
+    frames = []
+    for file in files:
+        path = hf_hub_download(repo, file, repo_type="dataset", revision=revision, local_dir=download_dir)
+        if "files" in hf:
+            frames.append(pd.read_csv(path, **hf.get("read", {})))
+        else:
+            frames.append(pd.read_parquet(path))
+        # Shards are dropped once read, the largest datasets hold several GB of them
+        os.remove(path)
+    return pd.concat(frames, ignore_index=True)
+
+
+def _hf_labels(labels, label_names):
+    """
+    Map the labels to their index in label_names: string labels by name, integer labels are kept
+    when in range. Other labels, such as the -1 of the unlabelled SNLI pairs, become -1.
+    """
+    if not pd.api.types.is_numeric_dtype(labels):
+        index = {str(name): i for i, name in enumerate(label_names)}
+        return labels.astype(str).str.strip().map(index).fillna(-1).astype(np.int64)
+    labels = labels.astype(np.int64)
+    return labels.where((labels >= 0) & (labels < len(label_names)), -1)
+
+
+def _write_label_file(path, label_names, header):
+    if header is None:
+        # Zhang et al. classes.txt: one class name per line, line i is class i
+        Path(path).write_text("".join(f"{name}\n" for name in label_names), encoding="utf8")
+    else:
+        pd.DataFrame({"label": label_names, "idx": range(len(label_names))}).to_csv(path, index=False)
+
+
+def _build_hf_dataset(info, folder):
+    """
+    Download a dataset from the Hugging Face Hub and write its partitions with the csv layout
+    of the config: label in column lbl_col, text in text_col (and text_pair_col for the pair
+    datasets), labels shifted to start at 0, header row only when header is not None.
+    """
+    hf = info["hf"]
+    label_names = [str(name) for name in hf["label_names"]]
+    positions = {"label": info["lbl_col"], "text": info["text_col"]}
+    if info["text_pair_col"] is not None:
+        positions["text_pair"] = info["text_pair_col"]
+    order = sorted(positions, key=positions.get)
+    if sorted(positions.values()) != list(range(len(positions))):
+        raise ValueError(f"Columns of {info['dataset_name']} must be 0..{len(positions) - 1}: {positions}")
+    names = hf.get("columns", order)
+
+    with TemporaryDirectory() as download_dir:
+        for partition, file_key in _PARTITIONS:
+            if not info[file_key]:
+                continue
+            logging.info("Downloading %s %s from the Hugging Face Hub (%s)...", info["dataset_name"], partition, hf["repo"])
+            df = _read_hf_split(hf, hf["splits"][partition], download_dir)
+            out = {"label": _hf_labels(df[hf["label"]], label_names)}
+            unescape = hf.get("unescape_newlines", False)
+            out["text"] = _join_text_columns(df, hf["text"], unescape)
+            if "text_pair" in positions:
+                out["text_pair"] = _join_text_columns(df, hf["text_pair"], unescape)
+            out = pd.DataFrame(out)
+            dropped = int((out["label"] < 0).sum())
+            if dropped:
+                logging.info("Dropping %d %s rows without a valid label", dropped, partition)
+                out = out[out["label"] >= 0]
+            out = out[order]
+            out.columns = names
+            out.to_csv(folder / info[file_key], header=info["header"] is not None, index=False, encoding="utf8")
+    if info["label_file_name"]:
+        _write_label_file(folder / info["label_file_name"], label_names, info["header"])
 
 
 def get_cache_folder(cfg=None, cache_dir=None):
@@ -530,6 +645,7 @@ def preprocess_csv(
     with the same layout, so it can be passed to any loader in place of the original
     file (without its preprocess_func). The cache is rebuilt whenever the source file or
     the function code changes, and the stale copy made by the same function is removed.
+    :param text_col: position of the text column, or a list of positions (both sentences of a pair dataset)
     :param cache_dir: folder of the cleaned files, defaults to
                       {data_cache_path}/preprocessed/<source folder name>
     :return: path of the cleaned csv file
@@ -573,9 +689,11 @@ def preprocess_csv(
                     os.remove(path)
 
     df = pd.read_csv(csv_file, sep=sep, encoding=encoding, header=header)
-    # Empty documents are read as NaN, which text cleaners can't handle
-    text = df[df.columns[text_col]].fillna("")
-    df[df.columns[text_col]] = parallelApply(text, preprocess_func, ncore)
+    # Pair datasets clean both sentences
+    for col in [text_col] if isinstance(text_col, int) else text_col:
+        # Empty documents are read as NaN, which text cleaners can't handle
+        text = df[df.columns[col]].fillna("")
+        df[df.columns[col]] = parallelApply(text, preprocess_func, ncore)
     _atomic_write(
         out_file,
         lambda path: df.to_csv(

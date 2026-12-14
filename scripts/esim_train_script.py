@@ -5,9 +5,10 @@ and an MLP head, see nlplay.models.pytorch.classifiers.esim. Use --model to sele
 cross-encoder or bi-encoder on the same splits. The best epoch is selected on the dev split
 and the scores are reported on the test split.
 
-SNLI is not in the DSManager cache: download https://nlp.stanford.edu/projects/snli/ , unzip snli_1.0.zip
-and pass --data-dir to the folder holding snli_1.0_train.tsv, snli_1.0_dev.tsv and snli_1.0_test.tsv
-(the default is ~/nlplay_data_cache/SNLI/snli_1.0). With --synthetic a small generated pair dataset is
+SNLI is downloaded from the Hugging Face Hub by the DSManager cache (stanfordnlp/snli, the pairs without a
+gold label dropped). To use the original Stanford release instead, unzip
+https://nlp.stanford.edu/projects/snli/snli_1.0.zip and pass --data-dir to the folder holding
+snli_1.0_train.tsv, snli_1.0_dev.tsv and snli_1.0_test.tsv. With --synthetic a small generated pair dataset is
 trained on instead, to smoke-test the whole pipeline (data, pair batches, trainer) in seconds.
 """
 import argparse
@@ -20,6 +21,7 @@ import pandas as pd
 import torch
 from torch import nn
 
+from nlplay.data.cache import DS, DSManager
 from nlplay.features.sequence_encoders import WordEncoder
 from nlplay.models.pytorch.classifiers.esim import ESIM
 from nlplay.models.pytorch.classifiers.pair_encoder import BiEncoder, CrossEncoder
@@ -51,6 +53,14 @@ def read_snli(path):
     df = df[df["gold_label"].isin(LABELS)]
     labels = df["gold_label"].map({label: i for i, label in enumerate(LABELS)}).to_numpy()
     return df["sentence1"].str.lower().tolist(), df["sentence2"].str.lower().tolist(), labels
+
+
+def read_snli_cache(path):
+    """A DSManager SNLI partition: label (0 entailment, 1 neutral, 2 contradiction), premise, hypothesis."""
+    df = pd.read_csv(path, keep_default_na=False)
+    df = df[df["label"].isin(range(len(LABELS)))]
+    return (df["premise"].astype(str).str.lower().tolist(), df["hypothesis"].astype(str).str.lower().tolist(),
+            df["label"].to_numpy(dtype="int64"))
 
 
 def make_synthetic(n_train=600, n_val=150, n_test=150, seed=0):
@@ -86,8 +96,8 @@ def main():
     parser.add_argument("--calibration", choices=["temperature", "smart"],
                         help="post-hoc calibration fitted on the dev split")
     parser.add_argument("--synthetic", action="store_true", help="train on a small generated pair dataset")
-    parser.add_argument("--data-dir", default=os.path.expanduser("~/nlplay_data_cache/SNLI/snli_1.0"),
-                        help="folder holding the snli_1.0_*.tsv files")
+    parser.add_argument("--data-dir", default=None,
+                        help="folder of the Stanford snli_1.0_*.tsv files, the DSManager cache by default")
     parser.add_argument("--epochs", type=int, default=10)
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--output-dir", default=os.path.expanduser("~/nlplay_benchmarks"),
@@ -96,6 +106,11 @@ def main():
 
     if args.synthetic:
         (p_train, h_train, y_train), (p_val, h_val, y_val), (p_test, h_test, y_test) = make_synthetic(seed=args.seed)
+    elif args.data_dir is None:
+        train_csv, val_csv, test_csv = DSManager(DS.SNLI.value).get_partition_paths()
+        (p_train, h_train, y_train), (p_val, h_val, y_val), (p_test, h_test, y_test) = (
+            read_snli_cache(train_csv), read_snli_cache(val_csv), read_snli_cache(test_csv)
+        )
     else:
         p_train, h_train, y_train = read_snli(os.path.join(args.data_dir, "snli_1.0_train.tsv"))
         p_val, h_val, y_val = read_snli(os.path.join(args.data_dir, "snli_1.0_dev.tsv"))
@@ -136,3 +151,21 @@ def main():
 
 if __name__ == "__main__":
     main()
+# max_vocab = 30000
+# max_len = 100
+# embedding_size = 100
+# hidden_size = 128
+# dropout = 0.3
+# batch_size = 32
+# lr = 0.001
+# weight_decay = 0.01
+# warmup_ratio = 0.05
+# early_stopping_patience = 3
+# 2026-12-14 17:53:54 Test metrics :
+# 2026-12-14 17:53:54    accuracy          : 0.800081
+# 2026-12-14 17:53:54    f1_macro          : 0.799933
+# 2026-12-14 17:53:54    roc_auc           : 0.933745
+# 2026-12-14 17:53:54    log_loss          : 0.497924
+# Val accuracy 0.808575 of the same checkpoint. Training stopped after epoch 6 of 10 (3h 25m) with the val
+# accuracy still rising (0.7833, 0.7928, 0.7984, 0.8086 at epochs 3-6); the epoch 6 checkpoint was evaluated.
+# Measured on an RTX 4080 SUPER

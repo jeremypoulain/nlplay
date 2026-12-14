@@ -1,9 +1,22 @@
 data_cache_path: "{home}/nlplay_data_cache"
+# type_url "hf" builds the csv files from the Hugging Face Hub, "gdrive" downloads the
+# former Google Drive archive of id "url" (only for the datasets that still have one).
+# hf keys: repo, config (parquet config name, "default" when omitted), splits (train/test/val
+# -> Hub split), text (columns joined with a space), text_pair (second sentence of pair
+# datasets), label, label_names (index -> name, string labels are mapped through it, rows
+# with another label such as -1 are dropped), columns (csv header names in file order),
+# unescape_newlines (the Zhang et al. csv files hold escaped "\n" line breaks).
+# Without "files", the parquet files converted by the Hub (refs/convert/parquet) are read;
+# with "files", the raw files of the repo are read by pandas with the "read" options.
+# A dataset or vector file downloaded from a url (not the Hub) may give its "sha256": the download is checked
+# against it before being cached.
+# "revision" pins the commit read (of refs/convert/parquet without "files", of the repo with them), so
+# that an update of a Hub dataset never silently changes a benchmark; update it on purpose.
 datasets:
     20_NEWS:
       name: 20_NEWS.tar.gz
       url: 1yTRNOTxsyrICxDexLxAUSivpApr2OSYC
-      type_url: gdrive
+      type_url: hf
       size: 8947117
       text_col: 0
       lbl_col: 1
@@ -12,10 +25,22 @@ datasets:
       test_file: 20_newsgroup_test.csv
       val_file: None
       label_file: 20_newsgroup_labels.csv
+      hf:
+        repo: SetFit/20_newsgroups
+        revision: cd8b8a753e807d6e11434310435849aec9cd2c4b
+        splits: {train: train, test: test}
+        text: [text]
+        label: label
+        columns: [text, target]
+        label_names: [alt.atheism, comp.graphics, comp.os.ms-windows.misc, comp.sys.ibm.pc.hardware,
+                      comp.sys.mac.hardware, comp.windows.x, misc.forsale, rec.autos, rec.motorcycles,
+                      rec.sport.baseball, rec.sport.hockey, sci.crypt, sci.electronics, sci.med, sci.space,
+                      soc.religion.christian, talk.politics.guns, talk.politics.mideast, talk.politics.misc,
+                      talk.religion.misc]
     AG_NEWS:
       name: AG_NEWS.tar.gz
       url: 0Bz8a_Dbh9QhbUDNpeUdjb0wxRms
-      type_url: gdrive
+      type_url: hf
       size: 11784327
       text_col: 1
       lbl_col: 0
@@ -24,10 +49,18 @@ datasets:
       test_file: test.csv
       val_file: None
       label_file: classes.txt
+      hf:
+        repo: fancyzhx/ag_news
+        revision: 4efd5262b756aee7a12710ca78c74aa258660063
+        splits: {train: train, test: test}
+        text: [text]
+        label: label
+        unescape_newlines: true
+        label_names: [World, Sports, Business, Sci/Tech]
     AMAZON_FULL:
       name: AMAZON_FULL.tar.gz
       url: 0Bz8a_Dbh9QhbZVhsUnRWRDhETzA
-      type_url: gdrive
+      type_url: hf
       size: 643695117
       text_col: 1
       lbl_col: 0
@@ -36,10 +69,19 @@ datasets:
       test_file: test.csv
       val_file: None
       label_file: None
+      hf:
+        # Community copy of the Zhang et al. csv files, labels already start at 0
+        repo: vgaraujov/amazon_review_full
+        revision: c1ac65414d3a8aef3100125f387a1989ec3732c2
+        splits: {train: train, test: test}
+        text: [title, content]
+        label: label
+        unescape_newlines: true
+        label_names: ["1", "2", "3", "4", "5"]
     AMAZON_POLARITY:
       name: AMAZON_POLARITY.tar.gz
       url: 0Bz8a_Dbh9QhbaW12WVVZS2drcnM
-      type_url: gdrive
+      type_url: hf
       size: 688340758
       text_col: 1
       lbl_col: 0
@@ -48,10 +90,19 @@ datasets:
       test_file: test.csv
       val_file: None
       label_file: None
+      hf:
+        repo: fancyzhx/amazon_polarity
+        revision: 957fcd8dc017a2600a583ccf52c1aa64e1b7ae62
+        config: amazon_polarity
+        splits: {train: train, test: test}
+        text: [title, content]
+        label: label
+        unescape_newlines: true
+        label_names: [negative, positive]
     DBPEDIA:
       name: DBPEDIA.tar.gz
       url: 0Bz8a_Dbh9QhbQ2Vic1kxMmZZQ1k
-      type_url: gdrive
+      type_url: hf
       size: 68341698
       text_col: 1
       lbl_col: 0
@@ -60,10 +111,20 @@ datasets:
       test_file: test.csv
       val_file: None
       label_file: classes.txt
+      hf:
+        repo: fancyzhx/dbpedia_14
+        revision: 7b2d3998c3e87668c1282ce9b8bfd164a4fca8f5
+        config: dbpedia_14
+        splits: {train: train, test: test}
+        text: [title, content]
+        label: label
+        unescape_newlines: true
+        label_names: [Company, EducationalInstitution, Artist, Athlete, OfficeHolder, MeanOfTransportation,
+                      Building, NaturalPlace, Village, Animal, Plant, Album, Film, WrittenWork]
     IMDB:
       name: IMDB.tar.gz
       url: 1TSJUvPcuR0NtqyNTIi5VzaJRO47WoJOF
-      type_url: gdrive
+      type_url: hf
       size: 26494221
       text_col : 0
       lbl_col : 1
@@ -72,15 +133,103 @@ datasets:
       test_file: IMDB_test.csv
       val_file: None
       label_file: IMDB_labels.csv
-#    MR :
-#      name: MR.tar.gz
-#      url: XX
-#      type_url: gdrive
-#      size: 26494221
+      hf:
+        repo: stanfordnlp/imdb
+        revision: ffbabfbb5831d7fea34dd335eee7f5b28bc80961
+        config: plain_text
+        splits: {train: train, test: test}
+        text: [text]
+        label: label
+        columns: [sentence, label]
+        label_names: [neg, pos]
+    MR:
+      name: MR
+      type_url: hf
+      text_col: 1
+      lbl_col: 0
+      header: 0
+      train_file: MR_train.csv
+      test_file: MR_test.csv
+      val_file: MR_val.csv
+      label_file: MR_labels.csv
+      hf:
+        # Pang & Lee sentence polarity v1.0 (rotten_tomatoes, 8530/1066/1066)
+        repo: cornell-movie-review-data/rotten_tomatoes
+        revision: a2b32381b51e711ccca777c4b295adf3212c4a2f
+        splits: {train: train, test: test, val: validation}
+        text: [text]
+        label: label
+        columns: [label, sentence]
+        label_names: [neg, pos]
+    QUORA:
+      name: QUORA
+      type_url: hf
+      text_col: 1
+      text_pair_col: 2
+      lbl_col: 0
+      header: 0
+      train_file: QUORA_train.csv
+      test_file: QUORA_test.csv
+      val_file: None
+      label_file: QUORA_labels.csv
+      hf:
+        # GLUE QQP: its test split has no labels, the labelled validation split is used as test set
+        repo: nyu-mll/glue
+        revision: 931904215b58b95ca536c5fe6103d54d03ff7842
+        config: qqp
+        splits: {train: train, test: validation}
+        text: [question1]
+        text_pair: [question2]
+        label: label
+        columns: [label, question1, question2]
+        label_names: [not_duplicate, duplicate]
+    SCITAIL:
+      name: SCITAIL
+      type_url: hf
+      text_col: 1
+      text_pair_col: 2
+      lbl_col: 0
+      header: 0
+      train_file: SCITAIL_train.csv
+      test_file: SCITAIL_test.csv
+      val_file: SCITAIL_val.csv
+      label_file: SCITAIL_labels.csv
+      hf:
+        repo: allenai/scitail
+        revision: 5b7e45b8d2c722bb66f55f4e6e2ed4dbdcbb139d
+        config: tsv_format
+        splits: {train: train, test: test, val: validation}
+        text: [premise]
+        text_pair: [hypothesis]
+        label: label
+        columns: [label, premise, hypothesis]
+        label_names: [entails, neutral]
+    SNLI:
+      name: SNLI
+      type_url: hf
+      text_col: 1
+      text_pair_col: 2
+      lbl_col: 0
+      header: 0
+      train_file: SNLI_train.csv
+      test_file: SNLI_test.csv
+      val_file: SNLI_val.csv
+      label_file: SNLI_labels.csv
+      hf:
+        # Pairs without a gold label (-1) are dropped
+        repo: stanfordnlp/snli
+        revision: 661b1e185bcbe5b0f2953643301d6282a6617a62
+        config: plain_text
+        splits: {train: train, test: test, val: validation}
+        text: [premise]
+        text_pair: [hypothesis]
+        label: label
+        columns: [label, premise, hypothesis]
+        label_names: [entailment, neutral, contradiction]
     SOGOU:
       name: SOGOU.tar.gz
       url: 0Bz8a_Dbh9QhbUkVqNEszd0pHaFE
-      type_url: gdrive
+      type_url: hf
       size: 384270492
       text_col: 1
       lbl_col: 0
@@ -89,10 +238,18 @@ datasets:
       test_file: test.csv
       val_file: None
       label_file: classes.txt
+      hf:
+        repo: community-datasets/sogou_news
+        revision: d3723f1a260b0572bd2361c4ab3c3f769e0cc33f
+        splits: {train: train, test: test}
+        text: [title, content]
+        label: label
+        unescape_newlines: true
+        label_names: [sports, finance, entertainment, automobile, technology]
     SST2:
       name: SST2.tar.gz
       url: 1QbxTxHIaf_B_AyGpM-p5VPaOYbA3KHoL
-      type_url: gdrive
+      type_url: hf
       size: 826412
       text_col: 1
       lbl_col: 0
@@ -101,10 +258,21 @@ datasets:
       test_file: SST2_test.csv
       val_file: SST2_val.csv
       label_file: SST2_labels.csv
+      hf:
+        # Sentence level SST-2 (6920/872/1821), cased and Penn Treebank tokenized
+        repo: gpt3mix/sst2
+        revision: 40a02625d89a053c37823d9d07b8ce4c74f6f255
+        files: {train: data/train.tsv, test: data/test.tsv, val: data/valid.tsv}
+        read: {sep: "\t", header: null, names: [text, label], quoting: 3}
+        splits: {train: train, test: test, val: val}
+        text: [text]
+        label: label
+        columns: [label, sentence]
+        label_names: [negative, positive]
     TREC_6:
       name: TREC_6.tar.gz
       url: 1f0lZMEYuwhvKxsLqBQ3Wnj_PuLAUJSW1
-      type_url: gdrive
+      type_url: hf
       size: 117994
       text_col: 1
       lbl_col: 0
@@ -113,10 +281,18 @@ datasets:
       test_file: TREC6_test.csv
       val_file: None
       label_file: TREC6_labels.csv
+      hf:
+        repo: SetFit/TREC-QC
+        revision: 6240c66380d874409a47fae09c5488deda477fa5
+        splits: {train: train, test: test}
+        text: [text]
+        label: label_coarse_original
+        columns: [label, text]
+        label_names: [DESC, ENTY, ABBR, HUM, NUM, LOC]
     TREC_50:
       name: TREC_50.tar.gz
       url: 1jY8LTIO-BF6l-g-utpk5vCPuu_Zl2QlI
-      type_url: gdrive
+      type_url: hf
       size: 120492
       text_col: 1
       lbl_col: 0
@@ -125,10 +301,45 @@ datasets:
       test_file: TREC50_test.csv
       val_file: None
       label_file: TREC50_labels.csv
+      hf:
+        repo: SetFit/TREC-QC
+        revision: 6240c66380d874409a47fae09c5488deda477fa5
+        splits: {train: train, test: test}
+        text: [text]
+        label: label_original
+        columns: [label, text]
+        label_names: ["DESC:manner", "ENTY:cremat", "ENTY:animal", "ABBR:exp", "HUM:ind", "HUM:gr", "HUM:title",
+                      "DESC:def", "NUM:date", "DESC:reason", "ENTY:event", "LOC:state", "DESC:desc", "NUM:count",
+                      "ENTY:other", "ENTY:letter", "LOC:other", "ENTY:religion", "ENTY:food", "LOC:country",
+                      "ENTY:color", "ENTY:termeq", "LOC:city", "ENTY:body", "ENTY:dismed", "LOC:mount", "NUM:money",
+                      "ENTY:product", "NUM:period", "ENTY:substance", "ENTY:sport", "ENTY:plant", "ENTY:techmeth",
+                      "NUM:volsize", "HUM:desc", "ENTY:instru", "ABBR:abb", "NUM:other", "NUM:speed", "ENTY:word",
+                      "ENTY:lang", "NUM:perc", "NUM:code", "NUM:dist", "NUM:temp", "ENTY:symbol", "NUM:ord",
+                      "ENTY:veh", "NUM:weight", "ENTY:currency"]
+    WIKIQA:
+      name: WIKIQA
+      type_url: hf
+      text_col: 1
+      text_pair_col: 2
+      lbl_col: 0
+      header: 0
+      train_file: WIKIQA_train.csv
+      test_file: WIKIQA_test.csv
+      val_file: WIKIQA_val.csv
+      label_file: WIKIQA_labels.csv
+      hf:
+        repo: microsoft/wiki_qa
+        revision: 372cf605adab09ceea15af12db3b0451caa8592f
+        splits: {train: train, test: test, val: validation}
+        text: [question]
+        text_pair: [answer]
+        label: label
+        columns: [label, question, answer]
+        label_names: ["0", "1"]
     YAHOO:
       name: YAHOO.tar.gz
       url: 0Bz8a_Dbh9Qhbd2JNdDBsQUdocVU
-      type_url: gdrive
+      type_url: hf
       size: 319476309
       text_col: 1
       lbl_col: 0
@@ -137,10 +348,21 @@ datasets:
       test_file: test.csv
       val_file: None
       label_file: classes.txt
+      hf:
+        repo: community-datasets/yahoo_answers_topics
+        revision: 10f8111c343ddf100a246c35079df2367e730f61
+        config: yahoo_answers_topics
+        splits: {train: train, test: test}
+        text: [question_title, question_content, best_answer]
+        label: topic
+        unescape_newlines: true
+        label_names: [Society & Culture, Science & Mathematics, Health, Education & Reference,
+                      Computers & Internet, Sports, Business & Finance, Entertainment & Music,
+                      Family & Relationships, Politics & Government]
     YELP_FULL:
       name: YELP_FULL.tar.gz
       url: 0Bz8a_Dbh9QhbZlU4dXhHTFhZQU0
-      type_url: gdrive
+      type_url: hf
       size: 196146693
       text_col: 1
       lbl_col: 0
@@ -149,10 +371,19 @@ datasets:
       test_file: test.csv
       val_file: None
       label_file: None
+      hf:
+        repo: Yelp/yelp_review_full
+        revision: 460f2212884f0b7f6410e559d46df5b7c2f6fb14
+        config: yelp_review_full
+        splits: {train: train, test: test}
+        text: [text]
+        label: label
+        unescape_newlines: true
+        label_names: [1 star, 2 star, 3 stars, 4 stars, 5 stars]
     YELP_POLARITY:
       name: YELP_POLARITY.tar.gz
       url: 0Bz8a_Dbh9QhbNUpYQ2N3SGlFaDg
-      type_url: gdrive
+      type_url: hf
       size: 166373322
       text_col: 1
       lbl_col: 0
@@ -161,6 +392,15 @@ datasets:
       test_file: test.csv
       val_file: None
       label_file: None
+      hf:
+        repo: fancyzhx/yelp_polarity
+        revision: 9fa1d84537c6bcf35c5fde06181008cbef02c92c
+        config: plain_text
+        splits: {train: train, test: test}
+        text: [text]
+        label: label
+        unescape_newlines: true
+        label_names: ["1", "2"]
 
 pretrained_vectors:
     FASTTEXT_XXWIKI_300:
@@ -256,9 +496,3 @@ pretrained_vectors:
       wv_file: glove.840B.300d.txt
       dim: 300
       size: -1
-    WORD2VEC:
-      url: 0B7XkCwpI5KDYNlNUTTlSS21pQmM
-      type_url: gdrive
-      wv_file: GoogleNews-vectors-negative300.bin
-      dim: 300
-      size: 1647046227
