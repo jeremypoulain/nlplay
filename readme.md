@@ -105,6 +105,56 @@ Downloaded from the [Hugging Face Hub](https://huggingface.co/datasets) by `DSMa
 - [**parlib**](https://github.com/jeremypoulain/nlplay/blob/master/nlplay/utils/parlib.py)    : Parallel Processing for large lists (ie corpus pre-processing), Pandas DataFrames or Series, using [joblib](https://joblib.readthedocs.io/en/latest/)
 - [**DSManager / WordVectorsManager**](https://github.com/jeremypoulain/nlplay/blob/master/nlplay/data/cache.py) : Automatic reference and download of key datasets & pretrained vectors (Glove, FastText...), with cached text cleaning, binary pretrained vectors and a CacheManager to inspect / clear the cache
 
+### Dataset report
+
+`dataset_report` is a focused EDA check for text classification: class balance and length statistics per partition,
+train vocabulary and out-of-vocabulary rates, texts shared between train and the other partitions (leakage),
+labels absent from train, common data problems as warnings, and a suggested `max_len` from the train lengths.
+Partitions are DataFrames or csv paths, and a `Partitions` unpacks into it:
+
+```python
+from nlplay.data import DSManager, dataset_report
+
+report = dataset_report(*DSManager("IMDB").get_partition_paths(), plot_path="eda_token_lengths.png")
+print(report.to_frame())
+print(report.suggested_max_len, report.truncated_share)  # train p95 token length, and the share it truncates
+for warning in report.warnings:
+    print(warning)
+```
+
+### Cross-validation
+
+`cross_validate_torch` trains one model per stratified fold with the same `build` as the benchmark `run_torch`:
+early stopping uses a validation split of each fold's training part, the held-out fold is scored once with the
+restored best model, and every item gets one out-of-fold prediction.
+
+```python
+from nlplay.experiments import cross_validate_torch
+
+result = cross_validate_torch(build, dataset, labels, cv=5, epochs=10, batch_size=32, results_file="cv_folds.csv")
+print(result.summary().loc["accuracy"])  # mean +- std over the folds
+print((result.oof_pred == labels).mean())  # out-of-fold accuracy
+```
+
+### Error analysis
+
+With `pip install "nlplay[explore]"`, the out-of-fold predictions become a per-example table (add one embedding
+per text first — the model's pooled representation, or `LeafMTEncoder` embeddings — for the interactive step).
+An encoder passed to `prediction_table_from_cv` fills the token lengths and unknown counts that expose
+truncation and unseen-token effects:
+
+```python
+from nlplay.experiments import accuracy_by_length, confused_pairs, explore, label_issues, prediction_table_from_cv
+
+table = prediction_table_from_cv(
+    result, texts, labels, encoder=encoder, max_len=400, embeddings=embeddings
+)
+print(confused_pairs(table))      # which classes are confused, in both directions
+print(accuracy_by_length(table))  # accuracy and loss by token-length quantile
+table = label_issues(table)       # cleanlab label quality, from the out-of-fold probabilities
+explore(table, path="errors.parquet")  # Embedding Atlas: filter and color the errors
+```
+
 ## Installation
 
 Requirements: Python >= 3.10, PyTorch >= 2.4 and scikit-learn >= 1.6, see `pyproject.toml` / `requirements.txt` for the other lower bounds.
@@ -115,6 +165,7 @@ From PyPI (the core install pulls in PyTorch and scikit-learn; pick your PyTorch
 pip install nlplay             # core: sklearn + PyTorch classifiers, datasets, features
 pip install "nlplay[hf]"       # transformers / sentence-transformers / tokenizers / Hugging Face Hub downloads
 pip install "nlplay[tuning]"   # Optuna hyperparameter search (nlplay.experiments.tuning)
+pip install "nlplay[explore]"  # cleanlab label-quality scoring and Embedding Atlas error exploration
 pip install "nlplay[fasttext]" # scikit-learn FastText wrapper (source build, see the fastText section below)
 pip install "nlplay[sru]"      # ninja, for the SRU / SRU++ kernels compiled on first use
 pip install "nlplay[dev]"      # pytest, pytest-cov and ruff, for the test suite and the lint

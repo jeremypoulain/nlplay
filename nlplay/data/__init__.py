@@ -11,4 +11,6 @@ __all__, __getattr__, __dir__ = lazy_exports(__name__, {
     "WordVectorsManager": ".cache",
     "CacheManager": ".cache",
     "load_word_vectors": ".cache",
+    "DatasetReport": ".report",
+    "dataset_report": ".report",
 })
