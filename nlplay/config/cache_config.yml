@@ -418,6 +418,7 @@ pretrained_vectors:
       cache_subdir: wiki-news
       dim: 300
       size: -1
+      sha256: bdeb85f44892c505953e3654183e9cb0d792ee51be0992460593e27198d746f8
     FASTTEXT_ENWIKI_SUB_300:
       mdl_familly: FASTTEXT
       url: https://dl.fbaipublicfiles.com/fasttext/vectors-english/wiki-news-300d-1M-subword.vec.zip
@@ -426,6 +427,7 @@ pretrained_vectors:
       cache_subdir: wiki-news-subword
       dim: 300
       size: -1
+      sha256: c8ba15fff52df00fa1f86aa664f9cafc68ed355ac61ec3ac770a38fce577f91a
     FASTTEXT_SIMPLEWIKI_300:
       mdl_familly: FASTTEXT
       url: https://dl.fbaipublicfiles.com/fasttext/vectors-wiki/wiki.simple.vec
@@ -433,6 +435,7 @@ pretrained_vectors:
       wv_file: wiki.simple.vec
       dim: 300
       size: 293187541
+      sha256: 62cb3725177832569661a82f7b8ed55ec19e15da9e101f6b2ce320c4e098435d
     FASTTEXT_SCOTSWIKI_300:
       mdl_familly: FASTTEXT
       url: https://dl.fbaipublicfiles.com/fasttext/vectors-wiki/wiki.sco.vec
@@ -440,6 +443,7 @@ pretrained_vectors:
       wv_file: wiki.sco.vec
       dim: 300
       size: 165731307
+      sha256: eafc948e3e9e20aac5e7986979b3b3275c1acb2944e07b9b58d964da61408ff7
     FASTTEXT_OLDENGLISHWIKI_300:
       mdl_familly: FASTTEXT
       url: https://dl.fbaipublicfiles.com/fasttext/vectors-wiki/wiki.ang.vec
@@ -447,6 +451,7 @@ pretrained_vectors:
       wv_file: wiki.ang.vec
       dim: 300
       size: 34022436
+      sha256: e3387aaaa4c96b08323acb4e20befaf6d49da2b49360fc5126fd98339f6e15f9
     FASTTEXT_ENCC_300:
       mdl_familly: FASTTEXT
       url: https://dl.fbaipublicfiles.com/fasttext/vectors-english/crawl-300d-2M.vec.zip
@@ -454,6 +459,7 @@ pretrained_vectors:
       wv_file: crawl-300d-2M.vec
       dim: 300
       size: -1
+      sha256: 5bfffffbabdab299d4c9165c47275e8f982807a6eaca37ee1f71d3a79ddb544d
     FASTTEXT_ENCC_SUB_300:
       mdl_familly: FASTTEXT
       url: https://dl.fbaipublicfiles.com/fasttext/vectors-english/crawl-300d-2M-subword.zip
@@ -461,38 +467,44 @@ pretrained_vectors:
       wv_file: crawl-300d-2M-subword.vec
       dim: 300
       size: -1
+      sha256: ef733df98c27b8d50cec6dccb05c60a3d67642a24e32af7218645042a6df34ee
     GLOVE_EN6B_50:
       mdl_familly: GLOVE
-      url: https://huggingface.co/stanfordnlp/glove/resolve/main/glove.6B.zip
+      url: https://huggingface.co/stanfordnlp/glove/resolve/1db2080b2d94def6e5b0386a523102f9d8849e9d/glove.6B.zip
       type_url: std
       wv_file: glove.6B.50d.txt
       dim: 50
       size: -1
+      sha256: 6471382cdd837544bf3ac72497a38715e845897d265b2b424b4761832009c837
     GLOVE_EN6B_100:
       mdl_familly: GLOVE
-      url: https://huggingface.co/stanfordnlp/glove/resolve/main/glove.6B.zip
+      url: https://huggingface.co/stanfordnlp/glove/resolve/1db2080b2d94def6e5b0386a523102f9d8849e9d/glove.6B.zip
       type_url: std
       wv_file: glove.6B.100d.txt
       dim: 100
       size: -1
+      sha256: 6471382cdd837544bf3ac72497a38715e845897d265b2b424b4761832009c837
     GLOVE_EN6B_200:
       mdl_familly: GLOVE
-      url: https://huggingface.co/stanfordnlp/glove/resolve/main/glove.6B.zip
+      url: https://huggingface.co/stanfordnlp/glove/resolve/1db2080b2d94def6e5b0386a523102f9d8849e9d/glove.6B.zip
       type_url: std
       wv_file: glove.6B.200d.txt
       dim: 200
       size: -1
+      sha256: 6471382cdd837544bf3ac72497a38715e845897d265b2b424b4761832009c837
     GLOVE_EN6B_300:
       mdl_familly: GLOVE
-      url: https://huggingface.co/stanfordnlp/glove/resolve/main/glove.6B.zip
+      url: https://huggingface.co/stanfordnlp/glove/resolve/1db2080b2d94def6e5b0386a523102f9d8849e9d/glove.6B.zip
       type_url: std
       wv_file: glove.6B.300d.txt
       dim: 300
       size: -1
+      sha256: 6471382cdd837544bf3ac72497a38715e845897d265b2b424b4761832009c837
     GLOVE_EN840B_300:
       mdl_familly: GLOVE
-      url: https://huggingface.co/stanfordnlp/glove/resolve/main/glove.840B.300d.zip
+      url: https://huggingface.co/stanfordnlp/glove/resolve/1db2080b2d94def6e5b0386a523102f9d8849e9d/glove.840B.300d.zip
       type_url: std
       wv_file: glove.840B.300d.txt
       dim: 300
       size: -1
+      sha256: f47355dd5b267bd10f08671e513790690233c76a9ffd73aa915d78f894a8912e

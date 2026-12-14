@@ -446,6 +446,14 @@ def test_hub_datasets_are_pinned_to_a_commit():
             assert re.fullmatch(r"[0-9a-f]{40}", str(info["hf"].get("revision"))), name
 
 
+def test_vector_downloads_are_pinned_by_their_sha256():
+    for name, info in read_config(CONFIG_FILE)["pretrained_vectors"].items():
+        if info["type_url"] != "std" or "{}" in info["url"]:
+            continue  # the language-specific fastText url has no single file to pin
+        assert re.fullmatch(r"[0-9a-f]{64}", str(info.get("sha256"))), name
+        assert "/resolve/main/" not in info["url"], name
+
+
 @pytest.mark.parametrize("matches", [True, False])
 def test_downloads_are_checked_against_their_sha256(tmp_path, monkeypatch, matches):
     content = "word 0.1 0.2\n"

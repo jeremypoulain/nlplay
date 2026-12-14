@@ -46,6 +46,8 @@ First public release on PyPI.
 - Dataset refreshes publish all partitions together. Unversioned 20 Newsgroups caches are rebuilt using the original label-first column order.
 - Calibration updates the checkpoint from the current run and replaces any previous calibration state.
 - Embedding Atlas notebook widgets only write a Parquet file when an output path is supplied.
+- Word-vector downloads are checked against a pinned sha256, and the GloVe archives are read from a fixed
+  Hugging Face commit: a file changed upstream is refused instead of cached.
 
 ### Coming from the GitHub code
 
