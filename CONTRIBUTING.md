@@ -10,7 +10,8 @@ pip install -e ".[dev,hf,tuning]"
 ```
 
 Add the `sru` extra (and `ninja` on the PATH) to build the SRU kernels, and `fasttext` for the scikit-learn
-fastText wrapper, see the installation notes of the [readme](readme.md#installation).
+fastText wrapper, see the [installation guide](docs/installation.md). How the package fits together is in
+[docs/architecture.md](docs/architecture.md).
 
 ## Tests
 

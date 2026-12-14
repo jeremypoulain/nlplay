@@ -24,6 +24,8 @@ First public release on PyPI.
   truncation diagnostics, cleanlab label-quality scoring, and Embedding Atlas exploration (optional `nlplay[explore]`).
 - SRU and SRU++ run on a GPU without the CUDA toolkit: when the kernel cannot be built they log a warning once and use a
   pure-PyTorch recurrence, with the same results but about 100x slower (`NLPLAY_SRU_PYTHON=1` forces it).
+- Documentation in `docs/`: installation, models, datasets, tools, training scripts, fastText, and an
+  architecture overview for contributors. The readme keeps the overview, installation and quickstart.
 
 ### Conventions
 
