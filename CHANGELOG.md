@@ -44,7 +44,8 @@ First public release on PyPI.
 
 - CUDA loaders skip pinning sparse CSR batches on PyTorch 2.4.
 - Dataset refreshes publish all partitions together. Unversioned 20 Newsgroups caches are rebuilt using the original label-first column order.
-- Dataset refreshes remove generations older than the previous one, so repeated refreshes no longer leave a full copy of the dataset behind.
+- Dataset refreshes remove generations older than the previous one once they are an hour old, so repeated
+  refreshes no longer leave a full copy of the dataset behind.
 - Calibration updates the checkpoint from the current run and replaces any previous calibration state.
 - Embedding Atlas notebook widgets only write a Parquet file when an output path is supplied.
 - Saving a plot (`LRFinder.plot`, `plot_reliability_diagram`) works on Matplotlib 3.8 and 3.9, which the
