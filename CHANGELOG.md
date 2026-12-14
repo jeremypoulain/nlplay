@@ -66,6 +66,14 @@ First public release on PyPI.
 - SRU++ rejects nonpositive `num_heads` and `attention_every_n_layers` with a `ValueError` naming the argument
   instead of a `ZeroDivisionError`, and its classifier masks the padding token the embedding actually uses
   (for example token `vocabulary_size - 1` for `padding_idx=-1`).
+- SRU/SRU++ on CUDA with float16 or bfloat16 weights: backward now recomputes the gates from the cell state at
+  the accumulation precision the forward pass used, instead of that state rounded to the weight dtype, which
+  changed gradients of later steps.
+- SRU/SRU++ pure-PyTorch recurrence (CPU training and the GPU fallback): padded positions are selected with a
+  boolean mask and their projections are zeroed before the gates, so a non-finite padded value no longer reaches
+  the carried state or the gradients, and a training-mode cell-dropout mask under `no_grad` runs the Python loop
+  instead of hitting the native CPU kernel. A `mask_pad` whose shape is not `(length, batch)` is rejected with a
+  `ValueError` instead of being read past its end by the native CPU kernel.
 
 ### Coming from the GitHub code
 

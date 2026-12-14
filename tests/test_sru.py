@@ -1,7 +1,9 @@
 import copy
+import gc
 import logging
 import sys
 import warnings
+import weakref
 
 import pytest
 import torch
@@ -117,10 +119,22 @@ def test_sru_cuda_kernel_matches_python_autograd(bidirectional, custom, pad, dro
         torch.testing.assert_close(cuda_grad.cpu(), cpu_grad)
 
 
-def _poison_cuda_cache():
-    """Leave NaN in the freed blocks of the caching allocator, which the next small allocations reuse."""
-    blocks = [torch.full((50_000,), float("nan"), device="cuda") for _ in range(8)]
-    del blocks
+def _poison_cuda_new_empty(monkeypatch):
+    """Fill every floating-point CUDA tensor allocated with new_empty while a kernel runs with NaN.
+
+    SRU_Compute_GPU allocates its outputs and gradients with new_empty inside apply/backward, so poisoning the
+    allocations themselves guarantees that a kernel leaving an element unwritten leaves NaN there for the
+    finiteness assertion, whatever the caching allocator would have reused.
+    """
+    new_empty = torch.Tensor.new_empty
+
+    def poisoned(self, *args, **kwargs):
+        result = new_empty(self, *args, **kwargs)
+        if result.device.type == "cuda" and result.dtype.is_floating_point:
+            result.fill_(float("nan"))
+        return result
+
+    monkeypatch.setattr(torch.Tensor, "new_empty", poisoned)
 
 
 def _run_cuda_compute(args, differentiable, grad_seed=1):
@@ -137,13 +151,15 @@ def _run_cuda_compute(args, differentiable, grad_seed=1):
 @pytest.mark.native_build
 @pytest.mark.skipif(cuda_extension_unavailable, reason="CUDA toolkit and GPU required")
 @pytest.mark.parametrize("bidirectional,custom,pad,k,has_skip_term", SRU_KERNEL_CASES)
-def test_sru_cuda_writes_every_output_of_padded_steps(bidirectional, custom, pad, k, has_skip_term):
+def test_sru_cuda_writes_every_output_of_padded_steps(
+    monkeypatch, bidirectional, custom, pad, k, has_skip_term
+):
     # The outputs and gradients are allocated uninitialized: the kernels must write the pad steps too
     args = sru_compute_inputs(bidirectional, custom, pad, True, k, has_skip_term, torch.float32, device="cuda")
     differentiable = range(5)
     for i in differentiable:
         args[i].requires_grad_(True)
-    _poison_cuda_cache()
+    _poison_cuda_new_empty(monkeypatch)
     h, c, grads = _run_cuda_compute(args, differentiable)
     for t in (h, c, *[grad for grad in grads if grad is not None]):
         assert torch.isfinite(t).all()
@@ -185,6 +201,33 @@ def test_sru_cuda_reads_reduced_precision_u_like_its_float_cast(bidirectional, c
             assert grad is None
         else:
             torch.testing.assert_close(grad, cast_grad, atol=0, rtol=0)
+
+
+@pytest.mark.gpu
+@pytest.mark.native_build
+@pytest.mark.skipif(cuda_extension_unavailable, reason="CUDA toolkit and GPU required")
+def test_sru_cuda_backward_uses_accumulation_precision_state():
+    # With float16 weights the forward recurrence keeps c in float32, so backward must read that unrounded state:
+    # c1 = sigmoid(2^-11) rounds to 0.5 in float16, but the second reset gate is sigmoid(8192 * c1 - 4096), which
+    # is 0.731 from the unrounded c1 and 0.5 from the rounded one.
+    SRU_Compute_GPU = sf._lazy_load_cuda_kernel()
+    u = torch.tensor(
+        [[[0.0, 2**-11, 0.0]], [[1.0, -10.0, 0.0]]],
+        dtype=torch.float16, device="cuda", requires_grad=True,
+    )
+    x = torch.zeros(2, 1, 1, dtype=torch.float16, device="cuda")
+    weight_c = torch.tensor([0.0, 8192.0], dtype=torch.float16, device="cuda")
+    bias = torch.tensor([0.0, -4096.0], dtype=torch.float16, device="cuda")
+    c0 = torch.tensor([[1.0]], dtype=torch.float16, device="cuda")
+    h, _ = SRU_Compute_GPU.apply(u, x, weight_c, bias, c0, 0, 1, False, False, None, None, None)
+    h.backward(torch.tensor([[[0.0]], [[1.0]]], dtype=torch.float16, device="cuda"))
+
+    c1 = torch.sigmoid(torch.tensor(2**-11))
+    c2 = (c1 - 1.0) * torch.sigmoid(torch.tensor(-10.0)) + 1.0
+    reset_gate = torch.sigmoid(8192.0 * c1 - 4096.0)
+    expected = c2 * reset_gate * (1.0 - reset_gate)
+    # The gradient itself is returned in float16 (the dtype of U); allow its rounding, not the gate's.
+    torch.testing.assert_close(u.grad[1, 0, 2].float().cpu(), expected, atol=1e-3, rtol=1e-3)
 
 
 @pytest.mark.gpu
@@ -612,7 +655,7 @@ def test_sru_cuda_kernel_build_failure_is_actionable(monkeypatch):
 def test_sru_cuda_fallback_logs_once_and_caches_the_build_failure(monkeypatch, caplog):
     monkeypatch.delenv("NLPLAY_SRU_PYTHON", raising=False)
     monkeypatch.setattr(sf, "SRU_GPU_kernel", None)
-    monkeypatch.setattr(sf, "_cuda_kernel_error", None)
+    monkeypatch.setattr(sf, "_cuda_kernel_error_message", None)
     monkeypatch.setitem(sys.modules, "nlplay.models.pytorch.classifiers.sru.cuda_functional", None)
     # Logged, not warned: with warnings as errors the first call must still return None and reach the loop
     with caplog.at_level(logging.WARNING, logger=sf.__name__):
@@ -629,6 +672,35 @@ def test_sru_cuda_fallback_logs_once_and_caches_the_build_failure(monkeypatch, c
     assert "falls back to its pure-PyTorch recurrence" not in caplog.text
 
 
+def test_sru_cuda_fallback_does_not_retain_the_build_exception(monkeypatch):
+    # Only the diagnostic string may be kept: retaining the exception would retain its traceback, and with it
+    # the calling frame (the cell, its input and projected tensors) for the lifetime of the process.
+    monkeypatch.delenv("NLPLAY_SRU_PYTHON", raising=False)
+    monkeypatch.setattr(sf, "_cuda_kernel_error_message", None)
+
+    class Payload:
+        pass
+
+    retained = {}
+
+    def failing_loader():
+        payload = Payload()
+        retained["payload"] = weakref.ref(payload)
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(sf, "_lazy_load_cuda_kernel", failing_loader)
+    # Discard the log record as a regular handler does: pytest's own capture would keep its records (and any
+    # object passed as an argument) alive for the duration of the test, whatever the module stores.
+    messages = []
+    monkeypatch.setattr(
+        sf.logger, "warning", lambda fmt, *args: messages.append(fmt % args if args else fmt)
+    )
+    assert sf._cuda_kernel_or_fallback() is None
+    assert isinstance(sf._cuda_kernel_error_message, str)
+    gc.collect()
+    assert retained["payload"]() is None
+
+
 def test_sru_cuda_fallback_can_be_forced(monkeypatch):
     monkeypatch.setenv("NLPLAY_SRU_PYTHON", "1")
     monkeypatch.setattr(sf, "_lazy_load_cuda_kernel", lambda: pytest.fail("the kernel was loaded"))
@@ -642,6 +714,81 @@ def test_sru_python_path_never_runs_the_cpu_kernel_on_another_device(monkeypatch
     with torch.no_grad():
         h, c = sf.SRU_Compute_CPU.apply(*args)
     assert h.shape == (6, 3, 8) and c.shape == (3, 8)
+
+
+@pytest.mark.parametrize("custom", [False, True])
+@pytest.mark.parametrize("k", [3, 4])
+def test_sru_python_path_ignores_nonfinite_padded_inputs(monkeypatch, custom, k):
+    # A padded projection may be non-finite: it must reach neither the carried state nor the gradients.
+    # The zero run is the same inputs with the padded positions zeroed, so both must agree everywhere.
+    monkeypatch.setattr(sf, "SRU_CPU_kernel", False)
+    runs = []
+    for padded_value in (float("nan"), 0.0):
+        args = sru_compute_inputs(False, custom, True, False, k, True, torch.float32)
+        mask_pad = args[11]
+        args[0][mask_pad] = padded_value  # U
+        args[1][mask_pad] = padded_value  # x, the skip term when k == 3
+        if custom:
+            args[2][mask_pad] = padded_value
+        for i in range(5):
+            args[i].requires_grad_(True)
+        h, c = sf.SRU_Compute_CPU.apply(*args)
+        assert torch.isfinite(h).all() and torch.isfinite(c).all()
+        assert (h[mask_pad] == 0).all()
+        torch.autograd.backward((h, c), (torch.ones_like(h), torch.ones_like(c)))
+        grads = [
+            args[i].grad if args[i].grad is not None else torch.zeros_like(args[i]) for i in range(5)
+        ]
+        assert all(torch.isfinite(grad).all() for grad in grads)
+        runs.append((h.detach(), c.detach(), grads))
+
+    (h, c, grads), (expected_h, expected_c, expected_grads) = runs
+    torch.testing.assert_close(h, expected_h)
+    torch.testing.assert_close(c, expected_c)
+    for grad, expected_grad in zip(grads, expected_grads):
+        torch.testing.assert_close(grad, expected_grad)
+    assert (grads[0][args[11]] == 0).all()  # no gradient flows into the padded projections
+
+
+def test_sru_cpu_dispatch_uses_python_loop_for_a_cell_dropout_mask(monkeypatch):
+    # A training-mode cell creates mask_c even under no_grad; the native CPU kernel takes no such mask, so the
+    # dispatch must take the Python loop (which applies it) instead of asserting or dropping the dropout.
+    class FailingKernel:
+        def cpu_forward(self, *args):
+            raise AssertionError("the native CPU kernel was called with a dropout mask")
+
+        def cpu_bi_forward(self, *args):
+            raise AssertionError("the native CPU kernel was called with a dropout mask")
+
+    monkeypatch.setattr(sf, "SRU_CPU_kernel", FailingKernel())
+    args = sru_compute_inputs(False, False, False, True, 3, True, torch.float32)
+    assert args[10] is not None  # mask_c
+    with torch.no_grad():
+        h, c = sf.SRU_Compute_CPU.apply(*args)
+    assert torch.isfinite(h).all() and torch.isfinite(c).all()
+
+
+@pytest.mark.parametrize("shape", [(1, 3), (6, 2), (6, 3, 1)])
+def test_sru_python_path_rejects_a_mask_pad_of_the_wrong_shape(monkeypatch, shape):
+    monkeypatch.setattr(sf, "SRU_CPU_kernel", False)
+    args = sru_compute_inputs(False, False, True, False, 3, True, torch.float32)
+    args[11] = torch.zeros(shape, dtype=torch.bool)
+    with pytest.raises(ValueError, match="mask_pad must have shape"):
+        sf.SRU_Compute_CPU.apply(*args)
+
+
+@pytest.mark.parametrize("native", [False, pytest.param(True, marks=pytest.mark.native_build)])
+def test_single_step_accepts_a_batch_shaped_mask_pad(monkeypatch, native):
+    if not native:
+        monkeypatch.setattr(sf, "SRU_CPU_kernel", False)
+    args = sru_compute_inputs(False, False, True, False, 3, True, torch.float64, length=1)
+    args[11] = torch.tensor([[False, True, False]])
+    with torch.no_grad():
+        h_seq, _ = sf.SRU_Compute_CPU.apply(*args)
+        step_args = list(args)
+        step_args[0], step_args[1], step_args[11] = args[0][0], args[1][0], args[11][0]
+        h_step, _ = sf.SRU_Compute_CPU.apply(*step_args)
+    torch.testing.assert_close(h_step, h_seq[0])
 
 
 def test_sru_python_path_returns_a_2d_state_for_a_single_step(monkeypatch):
@@ -679,6 +826,24 @@ def test_sru_cpu_kernel_returns_a_2d_state_for_a_single_step(monkeypatch):
     torch.testing.assert_close(seq_c, expected_c)
 
 
+@pytest.mark.native_build
+def test_sru_cpu_kernel_rejects_a_mask_pad_of_the_wrong_shape():
+    kernel = sf._lazy_load_cpu_kernel()
+    if not kernel:
+        pytest.skip("SRU CPU kernel could not be compiled")
+    length, batch, d, k = 3, 2, 4, 3
+    u = torch.randn(length, batch, d * k)
+    x = torch.randn(length, batch, d)
+    weight_c = torch.randn(2 * d)
+    bias = torch.randn(2 * d)
+    c_init = torch.zeros(batch, d)
+    short_mask = torch.zeros(1, batch, dtype=torch.bool)
+    with pytest.raises(RuntimeError, match="mask_pad"):
+        kernel.cpu_forward(
+            u, x, weight_c, bias, c_init, short_mask, length, batch, d, k, 0, True, 1.0, False
+        )
+
+
 @pytest.mark.parametrize("bidirectional", [False, True])
 def test_sru_python_path_empty_batch(monkeypatch, bidirectional):
     monkeypatch.setattr(sf, "SRU_CPU_kernel", False)
@@ -708,7 +873,7 @@ def test_sru_cuda_fallback_matches_the_kernel(monkeypatch, model_cls):
         return logits.detach(), [p.grad.clone() for p in model.parameters() if p.grad is not None]
 
     monkeypatch.delenv("NLPLAY_SRU_PYTHON", raising=False)
-    monkeypatch.setattr(sf, "_cuda_kernel_error", None)
+    monkeypatch.setattr(sf, "_cuda_kernel_error_message", None)
     # Require a real native load: a failed build must fail here, not silently compare fallback with itself
     assert sf._lazy_load_cuda_kernel() is not None
     assert sf._cuda_kernel_or_fallback() is not None

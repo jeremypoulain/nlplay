@@ -21,7 +21,7 @@ downloads. `scripts/` holds runnable training examples on IMDB, `tests/` the pyt
 - Features of recent GPUs (bf16, TF32, `torch.compile`, flash attention, sm_70+ intrinsics) are opt-in or fall
   back silently. The CUDA and C++ sources stay C++17.
 - Kernels that allocate with `new_empty` / `torch::empty` must write every element, padding steps included;
-  `tests/test_sru.py` poisons the CUDA cache to catch unwritten outputs.
+  `tests/test_sru.py` fills the CUDA kernels' `new_empty` allocations with NaN to catch unwritten outputs.
 
 ## Python imports
 

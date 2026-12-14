@@ -49,10 +49,13 @@ def _sru_forward(
 
     is_custom = len(weight_c.size()) > 1
 
-    # The kernel writes every element of h and c, pad steps included. They have the dtype of the weights, which is
-    # the dtype of the recurrence, u may be float16 or bfloat16 with float32 weights (autocast).
+    # The kernel writes every element of h and c, pad steps included. h has the dtype of the weights, which is
+    # the dtype of the recurrence, u may be float16 or bfloat16 with float32 weights (autocast). c is kept in the
+    # accumulation dtype (float32 for float16 / bfloat16 weights) so backward recomputes the gates from the exact
+    # state the forward pass used, not its rounding to the weight dtype.
     size = (length, batch, d * bidir) if x.dim() == 3 else (batch, d * bidir)
-    c = weight_c.new_empty(*size) if store_c else empty_ftensor
+    acc_dtype = torch.float64 if weight_c.dtype == torch.float64 else torch.float32
+    c = weight_c.new_empty(*size, dtype=acc_dtype) if store_c else empty_ftensor
     h = weight_c.new_empty(*size)
     last_hidden = weight_c.new_empty(batch, d * bidir)
 
