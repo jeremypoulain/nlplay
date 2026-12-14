@@ -50,8 +50,35 @@ def _lazy_load_cuda_kernel():
     return SRU_GPU_kernel
 
 
+# Why the CUDA kernel is not used in this process, once it failed to build: the build is not retried
+_cuda_kernel_error = None
+
+
+def _cuda_kernel_or_fallback():
+    """
+    The CUDA kernel, or None to run the recurrence with the pure-PyTorch loop of SRU_Compute_CPU on the GPU: when
+    NLPLAY_SRU_PYTHON=1 forces it, or when the kernel could not be built (no nvcc, CUDA toolkit or ninja). That
+    loop gives the same results but is much slower (one small kernel launch per operation and time step).
+    """
+    global _cuda_kernel_error
+    if os.environ.get("NLPLAY_SRU_PYTHON", "").lower() in ("1", "true", "yes"):
+        return None
+    if _cuda_kernel_error is not None:
+        return None
+    try:
+        return _lazy_load_cuda_kernel()
+    except RuntimeError as error:
+        _cuda_kernel_error = error
+        warnings.warn(
+            f"{error}\nSRU falls back to its pure-PyTorch recurrence on the GPU: same results, much slower.",
+            RuntimeWarning,
+            stacklevel=3,
+        )
+        return None
+
+
 class SRU_Compute_CPU():
-    """CPU version of the core SRU computation.
+    """CPU version of the core SRU computation, also the GPU fallback when the CUDA kernel is unavailable.
 
     Has the same interface as SRU_Compute_GPU() but is a regular Python function
     instead of a torch.autograd.Function because we don't implement backward()
@@ -94,8 +121,11 @@ class SRU_Compute_CPU():
 
         is_custom = len(weight_c.size()) > 1
 
-        sru_cpu_impl = _lazy_load_cpu_kernel()
-        if sru_cpu_impl is not None and sru_cpu_impl is not False:
+        # The C++ kernel reads host memory: on another device only the pure-PyTorch loop below runs
+        sru_cpu_impl = _lazy_load_cpu_kernel() if u.device.type == "cpu" else None
+        if u.device.type != "cpu":
+            pass
+        elif sru_cpu_impl is not None and sru_cpu_impl is not False:
             if u.dtype not in (torch.float32, torch.float64):
                 pass  # the C++ kernel only handles float and double
             elif not torch.is_grad_enabled():
@@ -205,7 +235,9 @@ class SRU_Compute_CPU():
                 h[t, :, di, :] = h_t
 
             c_final.append(c_t.view(batch, d))
-        return h.view(length, batch, -1), torch.stack(c_final, dim=1).view(batch, -1)
+        # A single step (2-D input) gives a 2-D h, as the CUDA kernel does
+        h = h.view(length, batch, -1) if x.dim() == 3 else h.view(batch, -1)
+        return h, torch.stack(c_final, dim=1).view(batch, -1)
 
 
 class SRUCell(nn.Module):
@@ -433,15 +465,16 @@ class SRUCell(nn.Module):
 
         # Under autocast U comes out of the matrix products in float16 or bfloat16 while the recurrence weights stay
         # in float32: the recurrence runs in the dtype of its weights, as upstream SRU does by default. The CUDA
-        # kernel reads such a U as is (and returns its gradient in that dtype), the CPU kernel needs one dtype, and
-        # both need the dtype of the weights for the other inputs.
+        # kernel reads such a U as is (and returns its gradient in that dtype); the CPU kernel and the pure-PyTorch
+        # loop, also the GPU fallback, need one dtype. All need the dtype of the weights for the other inputs.
+        SRU_Compute_GPU = _cuda_kernel_or_fallback() if input.is_cuda else None
         if U.dtype != V.dtype:
-            if not (input.is_cuda and V.dtype == torch.float32 and U.dtype in (torch.float16, torch.bfloat16)):
+            reduced_u = V.dtype == torch.float32 and U.dtype in (torch.float16, torch.bfloat16)
+            if not (SRU_Compute_GPU is not None and reduced_u):
                 U = U.to(V.dtype)
             residual = residual.to(V.dtype) if torch.is_tensor(residual) else residual
             c0 = c0.to(V.dtype) if torch.is_tensor(c0) else c0
-        if input.is_cuda:
-            SRU_Compute_GPU = _lazy_load_cuda_kernel()
+        if SRU_Compute_GPU is not None:
             # without backward, the CUDA kernel can skip storing the cell state of every step
             needs_grad = torch.is_grad_enabled() and any(
                 t.requires_grad for t in (U, residual, V, self.bias, c0)

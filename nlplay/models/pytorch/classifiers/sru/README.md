@@ -16,6 +16,16 @@ activating it). Prepend it, e.g. `export PATH=/path/to/venv/bin:$PATH`.
 Without `ninja`, the CUDA extension fails to load, and the CPU inference kernel (`sru_cpu_impl.cpp`, also compiled on
 first use) silently falls back to the much slower pure-Python implementation.
 
+## GPU fallback without the CUDA toolkit
+
+When the CUDA kernel cannot be built (no `nvcc`, no toolkit headers matching `torch.version.cuda`, or no `ninja`), SRU
+and SRU++ warn once, with the build error, and run the recurrence with the pure-PyTorch loop of the CPU path on the
+GPU instead. Results and gradients are the same as with the kernel, but it is about 100x slower: a training step of
+`scripts/sru_train_script.py` (batch 32, 400 tokens, hidden size 192, 3 layers) takes about 11 ms with the kernel and
+1.25 s with the loop on a GTX 1080, so one IMDB epoch goes from seconds to about 15 minutes. It is meant for inference
+and small experiments; install the toolkit to train. The build is not retried in the same process.
+`NLPLAY_SRU_PYTHON=1` forces this loop on the GPU, e.g. to compare it with the kernel.
+
 ## CPU execution
 
 On CPU, the C++ kernel (`sru_cpu_impl.cpp`) only covers inference without gradients. Training with gradients enabled

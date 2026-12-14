@@ -3,7 +3,8 @@ Title    : When Attention Meets Fast Recurrence: Training Language Models with R
 Authors  : Tao Lei
 Papers   : https://arxiv.org/abs/2102.12459
 Source   : https://github.com/asappresearch/sru (branch 3.0.0-dev)
-Devices  : CUDA runs a compiled kernel (built on first use, needs nvcc and ninja, see README.md here). On CPU,
+Devices  : CUDA runs a compiled kernel (built on first use, needs nvcc and ninja, see README.md here; without them
+           a much slower pure-PyTorch loop runs on the GPU, with a warning). On CPU,
            inference without gradients uses a compiled C++ kernel, but training (grad enabled) always runs the
            pure-Python loop over the time steps, far slower: train SRU models on a GPU.
 """
