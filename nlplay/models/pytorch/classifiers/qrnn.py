@@ -6,93 +6,87 @@ Source   : https://github.com/dreamgonfly/deep-text-classification-pytorch
 """
 import torch
 from torch import nn
-from torch.autograd import Variable
 from torch.nn import functional as F
+from nlplay.models.pytorch.layers.scan import SCAN_METHODS, masked_affine_scan
+from nlplay.models.pytorch.utils import copy_pretrained_vectors, last_token_state, padding_mask, reset_padding_embedding
 
 
 class QRNNLayer(nn.Module):
+    # Gates computed by the convolution for each pooling mode, z is the candidate
+    POOLING_GATES = {"f": 2, "fo": 3, "ifo": 4}
+
     def __init__(
-        self, input_size, hidden_size, kernel_size=2, pooling="fo", zoneout=0.5
+        self, input_size, hidden_size, kernel_size=2, pooling="fo", zoneout=0.5, scan="log"
     ):
         super(QRNNLayer, self).__init__()
+        if pooling not in self.POOLING_GATES:
+            raise ValueError(f"pooling must be 'f', 'fo' or 'ifo', got {pooling!r}")
+        if scan not in SCAN_METHODS:
+            raise ValueError(f"scan must be one of {SCAN_METHODS}, got {scan!r}")
 
         self.input_size = input_size
         self.hidden_size = hidden_size
         self.kernel_size = kernel_size
         self.pooling = pooling
         self.zoneout = zoneout
+        self.scan = scan
 
-        self.conv_z = nn.Conv1d(
-            in_channels=input_size, out_channels=hidden_size, kernel_size=kernel_size
-        )
-        self.conv_f = nn.Conv1d(
-            in_channels=input_size, out_channels=hidden_size, kernel_size=kernel_size
-        )
-        self.conv_o = nn.Conv1d(
-            in_channels=input_size, out_channels=hidden_size, kernel_size=kernel_size
-        )
-        self.conv_i = nn.Conv1d(
-            in_channels=input_size, out_channels=hidden_size, kernel_size=kernel_size
+        # One convolution for all the gates the pooling uses, same init as separate convolutions
+        self.conv = nn.Conv1d(
+            in_channels=input_size,
+            out_channels=hidden_size * self.POOLING_GATES[pooling],
+            kernel_size=kernel_size,
         )
         self.tanh = nn.Tanh()
         self.sigmoid = nn.Sigmoid()
-        self.dropout = nn.Dropout(p=zoneout)
 
-    def forward(self, x):
+    def _load_from_state_dict(self, state_dict, prefix, *args, **kwargs):
+        # Checkpoints saved before the fusion hold one convolution per gate in z, f, o, i order
+        if prefix + "conv_z.weight" in state_dict:
+            gates = ["z", "f", "o", "i"][: self.POOLING_GATES[self.pooling]]
+            for name in ("weight", "bias"):
+                state_dict[prefix + "conv." + name] = torch.cat(
+                    [state_dict[f"{prefix}conv_{g}.{name}"] for g in gates]
+                )
+            for g in "zfoi":
+                for name in ("weight", "bias"):
+                    state_dict.pop(f"{prefix}conv_{g}.{name}", None)
+        super()._load_from_state_dict(state_dict, prefix, *args, **kwargs)
 
-        zero_padding = Variable(
-            torch.zeros(x.size(0), self.input_size, self.kernel_size - 1),
-            requires_grad=False,
-        )
-        if x.is_cuda:
-            zero_padding = zero_padding.cuda()
-        x_padded = torch.cat([zero_padding, x], dim=2)
+    def forward(self, x, mask=None):
+        """
+        :param x: inputs of shape (batch, input_size, seq_len).
+        :param mask: boolean mask of shape (batch, seq_len), True for real tokens. The state passes through
+            the padding unchanged, whatever its side.
+        :returns: (h, c) of shape (batch, hidden_size, seq_len), c is None for f pooling.
+        """
+        # Causal padding so that the convolution at step t only sees steps <= t
+        x_padded = F.pad(x, (self.kernel_size - 1, 0))
 
-        z = self.tanh(self.conv_z(x_padded))
+        gates = self.conv(x_padded).chunk(self.POOLING_GATES[self.pooling], dim=1)
+        z = self.tanh(gates[0])
+        f = self.sigmoid(gates[1])
         if self.zoneout > 0:
-            f = 1 - self.dropout(1 - self.sigmoid(self.conv_f(x_padded)))
+            # Zoneout F = 1 - dropout(1 - F) with an unscaled mask so that F stays in [0, 1],
+            # the expected update is used at inference
+            update = 1 - f
+            if self.training:
+                update = update * torch.bernoulli(torch.full_like(update, 1 - self.zoneout))
+            else:
+                update = update * (1 - self.zoneout)
+            f = 1 - update
+
+        # Every pooling is the scan c_t = f_t * c_{t-1} + b_t, followed by the output gate for fo and ifo
+        z, f = z.transpose(1, 2), f.transpose(1, 2)
+        if self.pooling == "ifo":
+            b = self.sigmoid(gates[3]).transpose(1, 2) * z
         else:
-            f = self.sigmoid(self.conv_f(x_padded))
-        o = self.sigmoid(self.conv_o(x_padded))
-        i = self.sigmoid(self.conv_i(x_padded))
-
-        h_list, c_list = [], []
-        h_prev = Variable(torch.zeros(x.size(0), self.hidden_size), requires_grad=False)
-        c_prev = Variable(torch.zeros(x.size(0), self.hidden_size), requires_grad=False)
-        if x.is_cuda:
-            h_prev = h_prev.cuda()
-            c_prev = c_prev.cuda()
-
-        for t in range(x.size(2)):
-            z_t = z[:, :, t]
-            f_t = f[:, :, t]
-            o_t = o[:, :, t]
-            i_t = i[:, :, t]
-            h_prev, c_prev = self.pool(h_prev, c_prev, z_t, f_t, o_t, i_t)
-            h_list.append(h_prev)
-            if c_prev is not None:
-                c_list.append(c_prev)
-
-        h = torch.stack(h_list, dim=2)
-        if c_prev is not None:
-            c = torch.stack(c_list, dim=2)
-            return h, c
-        else:
-            return h, None
-
-    def pool(self, h_prev, c_prev, z_t, f_t, o_t, i_t):
-
+            b = (1 - f) * z
+        c = masked_affine_scan(f, b, mask, method=self.scan)
         if self.pooling == "f":
-            c_t = None
-            h_t = f_t * h_prev + (1 - f_t) * z_t
-        elif self.pooling == "fo":
-            c_t = f_t * c_prev + (1 - f_t) * z_t
-            h_t = o_t * c_t
-        elif self.pooling == "ifo":
-            c_t = f_t * c_prev + i_t * z_t
-            h_t = o_t * c_t
-
-        return h_t, c_t
+            return c.transpose(1, 2), None
+        h = self.sigmoid(gates[2]).transpose(1, 2) * c
+        return h.transpose(1, 2), c.transpose(1, 2)
 
 
 class QRNN(nn.Module):
@@ -110,25 +104,25 @@ class QRNN(nn.Module):
         kernel_size=3,
         num_layers=3,
         hidden_size=300,
-        apply_sm: bool = True
+        scan="log",
     ):
 
         super(QRNN, self).__init__()
 
-        self.apply_sm = apply_sm
         self.embedding = nn.Embedding(
             vocabulary_size, embedding_size, padding_idx=padding_idx
         )
         if pretrained_vec is not None:
-            self.embedding.weight.data.copy_(torch.from_numpy(self.pretrained_vec))
+            copy_pretrained_vectors(self.embedding.weight, pretrained_vec)
+        reset_padding_embedding(self.embedding)
         self.dropout = nn.Dropout(p=drop_out)
         self.dense = dense
 
         qrnn_layers = []
         input_size = embedding_size
-        for _ in range(num_layers - 1):
+        for _ in range(num_layers):
             qrnn_layers.append(
-                QRNNLayer(input_size, hidden_size, kernel_size, pooling, zoneout)
+                QRNNLayer(input_size, hidden_size, kernel_size, pooling, zoneout, scan)
             )
             if self.dense:
                 input_size += hidden_size
@@ -140,20 +134,18 @@ class QRNN(nn.Module):
 
     def forward(self, x):
 
+        mask = padding_mask(x, self.embedding.padding_idx)
         x = self.embedding(x).transpose(1, 2)  # batch_size, channels, timesteps
         for qrnn_layer in self.qrnn_layers:
             residual = x
-            h, c = qrnn_layer(x)
+            h, c = qrnn_layer(x, mask)
             x = self.dropout(h)
             if self.dense:
                 x = torch.cat([x, residual], dim=1)
-            else:
-                x = x
 
-        last_timestep = x[:, :, -1]
+        # The convolution is causal and the scan skips the padding, so the last real token never sees it.
+        # Pre padding reaches the convolution as zeros, the same as its own causal padding.
+        last_timestep = last_token_state(x.transpose(1, 2), mask)
         out = self.linear(last_timestep)
-
-        if self.apply_sm:
-            out = F.log_softmax(out, dim=1)
 
         return out
