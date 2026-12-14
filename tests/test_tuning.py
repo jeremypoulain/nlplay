@@ -144,6 +144,56 @@ def test_sqlite_study_resumes(tmp_path):
     assert len(resumed.trials) == 2
 
 
+def test_study_resume_with_a_different_monitor_is_rejected(tmp_path):
+    storage = f"sqlite:///{tmp_path / 'study.db'}"
+    study = tuning.create_study("accuracy", study_name="s", storage=storage, pruner="none")
+    study.optimize(_objective(tmp_path), n_trials=1)
+    assert study.user_attrs["monitor"] == "accuracy"
+    # Same direction, different metric: Optuna would silently mix accuracy and F1 values in one study.
+    with pytest.raises(ValueError, match="monitor"):
+        tuning.create_study("f1_macro", study_name="s", storage=storage, pruner="none")
+    # A minimizing metric does not fit the stored maximize study either.
+    with pytest.raises(ValueError, match="monitor|create"):
+        tuning.create_study("log_loss", study_name="s", storage=storage, pruner="none")
+    # Neighbouring behaviour: resuming with the same monitor still continues the study.
+    resumed = tuning.create_study("accuracy", study_name="s", storage=storage, pruner="none")
+    resumed.optimize(_objective(tmp_path), n_trials=1)
+    assert len(resumed.trials) == 2
+
+
+def test_journal_study_resume_checks_the_monitor(tmp_path):
+    # The parallel workers of optuna_search_script share a journal study, so the check must work there too.
+    def journal_storage():
+        return optuna.storages.JournalStorage(
+            optuna.storages.journal.JournalFileBackend(str(tmp_path / "study.log"))
+        )
+
+    study = tuning.create_study("accuracy", study_name="shared", storage=journal_storage(), pruner="none")
+    study.optimize(_objective(tmp_path), n_trials=1)
+    resumed = tuning.create_study("accuracy", study_name="shared", storage=journal_storage(), pruner="none")
+    assert len(resumed.trials) == 1 and resumed.user_attrs["monitor"] == "accuracy"
+    with pytest.raises(ValueError, match="monitor"):
+        tuning.create_study("f1_macro", study_name="shared", storage=journal_storage(), pruner="none")
+
+
+def test_study_without_a_recorded_monitor_adopts_the_resuming_one(tmp_path):
+    # A study stored before create_study recorded the monitor: no recorded value to disagree with,
+    # so the first resume records its monitor and later resumes are checked against it.
+    storage = f"sqlite:///{tmp_path / 'study.db'}"
+    legacy = optuna.create_study(study_name="legacy", storage=storage, direction="maximize",
+                                 pruner=optuna.pruners.NopPruner(), load_if_exists=True)
+    legacy.optimize(lambda trial: trial.suggest_float("x", 0.0, 1.0), n_trials=1)
+    assert legacy.user_attrs == {}
+
+    resumed = tuning.create_study("accuracy", study_name="legacy", storage=storage, pruner="none")
+    assert resumed.user_attrs["monitor"] == "accuracy" and len(resumed.trials) == 1
+    with pytest.raises(ValueError, match="monitor"):
+        tuning.create_study("f1_macro", study_name="legacy", storage=storage, pruner="none")
+    # But a direction the stored study does not have is refused even without a recorded monitor.
+    with pytest.raises(ValueError, match="monitor|create"):
+        tuning.create_study("log_loss", study_name="legacy", storage=storage, pruner="none")
+
+
 def test_unknown_sampler_or_pruner_is_rejected():
     with pytest.raises(ValueError, match="sampler"):
         tuning.create_study(sampler="cmaes")

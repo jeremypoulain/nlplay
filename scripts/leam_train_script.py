@@ -45,6 +45,8 @@ train_ds, val_ds, test_ds = ds.from_csv(
     ngram_range=ngram_range, stop_words=stop_words,
     max_features=max_features,
     preprocess_func=None if use_preprocessed_cache else preprocess_func,
+    # The cache toggle changes storage, not tokenization: punctuation tokens in both paths.
+    punctuation_tokenizer=True,
     preprocess_ncore=3,
     ds_max_seq=max_seq,
 )

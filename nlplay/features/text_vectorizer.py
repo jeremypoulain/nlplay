@@ -14,7 +14,7 @@ logger = logging.getLogger(__name__)
 class DataVectorizer(object):
     def __init__(self, preprocessing_function=None, preprocess_ncore=4,
                  ngram_range=(1, 2), min_df=5, max_df=0.95, stop_words='english', max_features=200000,
-                 use_unk_tok=False, encode_label=False):
+                 use_unk_tok=False, encode_label=False, punctuation_tokenizer=None):
         """
 
         :param preprocessing_function:
@@ -26,7 +26,15 @@ class DataVectorizer(object):
         :param max_features:
         :param use_unk_tok:
         :param encode_label:
+        :param punctuation_tokenizer: split punctuation into its own tokens instead of the CountVectorizer
+            default tokenizer (which drops one-character tokens). None keeps the historical coupling: the
+            punctuation tokenizer without a preprocessing function, the default tokenizer with one. Pass
+            True or False to choose the tokenizer independently of the preprocessing, so that enabling a
+            preprocessed cache changes the stored texts but not the tokens.
         """
+        if punctuation_tokenizer is not None and not isinstance(punctuation_tokenizer, bool):
+            raise ValueError("punctuation_tokenizer must be True, False or None")
+        self.punctuation_tokenizer = punctuation_tokenizer
         self.vectorizer = None
         self.ngram_range = ngram_range
         self.max_features = max_features
@@ -60,7 +68,13 @@ class DataVectorizer(object):
 
 
     def _build_vectorizer(self):
-        if self.preprocess_func is None:
+        # The tokenizer is chosen independently of the preprocessing unless punctuation_tokenizer is None,
+        # which keeps the historical coupling (see __init__). getattr: an unpickled vectorizer from before
+        # the attribute existed keeps the historical behaviour too.
+        punctuation_tokenizer = getattr(self, "punctuation_tokenizer", None)
+        use_punctuation = (self.preprocess_func is None if punctuation_tokenizer is None
+                           else punctuation_tokenizer)
+        if use_punctuation:
             re_tok = re.compile('([%s“”¨«»®´·º½¾¿¡§£₤‘’])' % string.punctuation)
             tokenizer = lambda x: re_tok.sub(r' \1 ', x).split()
             self.vectorizer = CountVectorizer(tokenizer=tokenizer, token_pattern=None,

@@ -29,6 +29,10 @@ if __name__ == "__main__":
     start_time = time.time()
     df_train = pd.read_csv(train_csv).sample(frac=1, random_state=42)
     df_test = pd.read_csv(test_csv)
+    # An empty review is an empty CSV field, which read_csv returns as NaN: fit expects strings
+    # (the cleaner would have turned NaN into "" on the direct path).
+    df_train[df_train.columns[0]] = df_train[df_train.columns[0]].fillna("")
+    df_test[df_test.columns[0]] = df_test[df_test.columns[0]].fillna("")
     X_train = df_train[df_train.columns[0]]
     if not use_preprocessed_cache:
         X_train = parallelApply(X_train, base_cleaner, 3)

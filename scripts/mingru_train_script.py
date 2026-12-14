@@ -19,7 +19,7 @@ from nlplay.models.pytorch.optimizer.schedules import cosine_decay
 from nlplay.models.pytorch.pretrained import get_pretrained_vecs
 from nlplay.models.pytorch.sequence_dataset import SequenceDataset
 from nlplay.models.pytorch.trainer import PytorchModelTrainer
-from nlplay.models.pytorch.utils import weight_decay_param_groups
+from nlplay.models.pytorch.utils import set_seed, weight_decay_param_groups
 
 logging.basicConfig(format='%(asctime)s %(message)s', level=logging.INFO, datefmt="%Y-%m-%d %H:%M:%S")
 
@@ -69,6 +69,8 @@ if use_glove:
     vecs = get_pretrained_vecs(WordVectorsManager(WV.GLOVE_EN6B_100.value).get_wv_path(), encoder.vocab,
                                dim=embedding_size)
 
+# Seed before the embeddings and recurrent projections are built; the trainer reseeds for training.
+set_seed(seed)
 model = MinGRUClassifier(num_classes, encoder.vocab_size, embedding_size, hidden_size=hidden_size,
                          num_layers=num_layers, bidirectional=bidirectional, dropout=dropout, pretrained_vec=vecs)
 

@@ -7,7 +7,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from nlplay.features.text_cleaner import base_cleaner, replace_en_contracted_forms_quick
+from nlplay.features.text_cleaner import base_cleaner, kimyoon_text_cleaner, replace_en_contracted_forms_quick
 from nlplay.features.text_vectorizer import DataVectorizer
 from nlplay.models.pytorch.utils import char_vectorizer
 
@@ -38,6 +38,41 @@ def test_ngrams_follow_the_text_order():
     assert vectorizer.analyze("A b, c") == ["a", "a b", "b", "b ,", ",", ", c", "c"]
     ids = vectorizer.transform(["a b c"])[0]
     assert vectorizer.sequences_to_texts([ids])[0] == ["a", "a b", "b", "b c", "c"]
+
+
+def test_punctuation_tokenizer_can_be_chosen_independently_of_the_cleaner():
+    raw = ["I can't!", "I can!"] * 2
+    cleaned = [kimyoon_text_cleaner(text) for text in raw]
+    # The cached path (cleaned texts, no cleaner) and the direct path (raw texts, cleaner applied)
+    # must tokenize identically when the punctuation tokenizer is pinned.
+    direct = DataVectorizer(kimyoon_text_cleaner, preprocess_ncore=1, ngram_range=(1, 1), min_df=1,
+                            max_df=1.0, stop_words=None, punctuation_tokenizer=True)
+    cached = DataVectorizer(None, preprocess_ncore=1, ngram_range=(1, 1), min_df=1, max_df=1.0,
+                            stop_words=None, punctuation_tokenizer=True)
+    assert direct.fit_transform(raw) == cached.fit_transform(cleaned)
+    assert direct.index2w == cached.index2w
+    # The punctuation tokenizer keeps one-character tokens the default tokenizer drops ("i", "!", "'").
+    assert {"i", "!", "'"}.issubset(direct.w2index)
+    # Pinning the default tokenizer works the other way too, with or without a cleaner.
+    word = DataVectorizer(kimyoon_text_cleaner, preprocess_ncore=1, ngram_range=(1, 1), min_df=1,
+                          max_df=1.0, stop_words=None, punctuation_tokenizer=False)
+    word.fit_transform(raw)
+    assert "!" not in word.w2index and "ca" in word.w2index
+
+
+def test_punctuation_tokenizer_default_keeps_the_historical_coupling():
+    # Without the new argument, a cleaner still selects the default tokenizer and no cleaner the
+    # punctuation tokenizer, exactly as before (existing vocabularies and checkpoints are unaffected).
+    with_cleaner = DataVectorizer(kimyoon_text_cleaner, preprocess_ncore=1, ngram_range=(1, 1), min_df=1,
+                                  max_df=1.0, stop_words=None)
+    with_cleaner.fit_transform(["I can't!", "I can!"])
+    assert "!" not in with_cleaner.w2index and "ca" in with_cleaner.w2index
+    without_cleaner = DataVectorizer(None, preprocess_ncore=1, ngram_range=(1, 1), min_df=1, max_df=1.0,
+                                     stop_words=None)
+    without_cleaner.fit_transform(["I can't!", "I can!"])
+    assert "!" in without_cleaner.w2index
+    with pytest.raises(ValueError, match="punctuation_tokenizer"):
+        DataVectorizer(punctuation_tokenizer="yes")
 
 
 def test_unknown_terms():

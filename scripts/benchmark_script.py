@@ -46,6 +46,7 @@ from nlplay.models.pytorch.optimizer.schedules import cosine_decay
 from nlplay.models.pytorch.pretrained import get_pretrained_vecs
 from nlplay.models.pytorch.sequence_dataset import SequenceDataset
 from nlplay.models.pytorch.utils import weight_decay_param_groups
+from nlplay.models.sklearn.classifiers.skl_fasttext import FastTextClassifier
 from nlplay.models.sklearn.classifiers.skl_nbsvm import NBSVM
 
 logging.basicConfig(format='%(asctime)s %(message)s', level=logging.INFO, datefmt="%Y-%m-%d %H:%M:%S")
@@ -203,9 +204,6 @@ if __name__ == "__main__":
             NBSVM(random_state=seed)),
             X_train, y_train, X_test, y_test, seeds=seeds, results_file=results_file)
     if "fastText" in selected:
-        # The native fastText dependency is only needed for this baseline.
-        from nlplay.models.sklearn.classifiers.skl_fasttext import FastTextClassifier
-
         run_sklearn("fastText", lambda seed: FastTextClassifier(wordNgrams=2, epoch=5, verbose=0),
                     X_train, y_train, X_test, y_test, seeds=seeds, results_file=results_file)
     pretrained = {
@@ -275,7 +273,9 @@ if __name__ == "__main__":
                       target=target_accuracy, results_file=results_file, batch_size=batch_size, epochs=num_epochs,
                       early_stopping_patience=early_stopping_patience,
                       use_mixed_precision=MIXED_PRECISION[args.mixed_precision],
-                      model_output_folder=os.path.join(output_folder, "models"))
+                      # One folder per tokenizer condition: checkpoint names hold only the model and seed,
+                      # so a shared folder would let a later condition overwrite an earlier one's models.
+                      model_output_folder=os.path.join(output_folder, "models", encoder_name))
 
     summary = summarize(pd.read_csv(results_file))
     summary.to_csv(os.path.join(output_folder, "summary.csv"), index=False)

@@ -929,12 +929,17 @@ class DSGenerator(object):
         ds_max_seq=1000,
         ds_type="TensorDataset",
         bucket: bool = False,
+        punctuation_tokenizer: bool | None = None,
     ):
         """
         :param ds_type: "TensorDataset" or "NNDataset" (sequences padded to ds_max_seq), or "SequenceDataset"
             (padded per batch).
         :param bucket: with ds_type="SequenceDataset", batch sequences of similar lengths together, see
             LengthBucketBatchSampler; ignored by the other dataset types.
+        :param punctuation_tokenizer: DataVectorizer tokenizer choice, see there. Pass True to keep the
+            punctuation-splitting tokenizer whether or not preprocess_func cleans the texts, so that reading
+            a preprocessed cache (preprocess_func=None on already cleaned texts) tokenizes like cleaning
+            the raw texts on the fly.
         """
 
         logger.info("Starting Data Preparation ...")
@@ -950,6 +955,7 @@ class DSGenerator(object):
             max_df=max_df,
             max_features=max_features,
             stop_words=stop_words,
+            punctuation_tokenizer=punctuation_tokenizer,
         )
 
         self.train_file = train_file
@@ -1029,6 +1035,7 @@ class DSGenerator(object):
             "min_df": min_df,
             "max_df": max_df,
             "ds_max_seq": ds_max_seq,
+            "punctuation_tokenizer": punctuation_tokenizer,
             "num_classes": self.num_classes
         }
         if preprocess_func is not None:
