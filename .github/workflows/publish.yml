@@ -1,9 +1,10 @@
 name: Publish to PyPI
 
-# Trusted publishing: no PyPI token is stored in GitHub. The project must be
-# configured once on PyPI with this repository and workflow as the trusted
-# publisher (see PYPI_RELEASE.md). For a TestPyPI rehearsal, run the manually
-# triggered "Publish to TestPyPI" workflow instead.
+# Trusted publishing: no PyPI token is stored in GitHub. The project is configured
+# once on pypi.org (Account > Publishing > GitHub) with project nlplay-ml, owner
+# jeremypoulain, repository nlplay, workflow publish.yml and environment pypi; the
+# pypi environment only accepts v* tags and needs a reviewer's approval. For a
+# TestPyPI rehearsal, run the manually triggered "Publish to TestPyPI" workflow.
 
 on:
   push:

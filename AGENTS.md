@@ -11,7 +11,8 @@ downloads. `scripts/` holds runnable training examples on IMDB, `tests/` the pyt
 - Full suite, on a machine with a CUDA GPU, ninja and the CUDA toolkit: `pytest -n 4`
 - One file or test: `pytest tests/test_trainer.py -k accumulation`
 - Lint, must pass: `ruff check nlplay tests scripts` (configuration in `pyproject.toml`)
-- Package check before a release: `python -m build` then `twine check --strict dist/*`
+- Package check before a release: `python -m pip install build twine`, then `python -m build` and
+  `twine check --strict dist/*`
 - Building the SRU kernels for an older GPU needs `CUDA_HOME` set to the toolkit and
   `TORCH_CUDA_ARCH_LIST` to its architecture, for example `6.1` for a GTX 1080.
 

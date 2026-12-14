@@ -129,7 +129,9 @@ from nlplay.models.pytorch.classifiers import MinGRUClassifier
 
 encoder = WordEncoder(max_vocab=20_000).fit(texts)
 train_ds = SequenceDataset(encoder.encode(texts), labels, padding_idx=encoder.padding_idx, max_len=400)
-val_ds = SequenceDataset(encoder.encode(texts[:20]), labels[:20], padding_idx=encoder.padding_idx, max_len=400)
+# Held-out validation texts, for early stopping and calibration (the encoder is fitted on the training texts only)
+val_texts = ["a fun movie", "far too long", "great acting", "a bad plot"] * 5
+val_ds = SequenceDataset(encoder.encode(val_texts), [1, 0, 1, 0] * 5, padding_idx=encoder.padding_idx, max_len=400)
 
 model = MinGRUClassifier(num_classes=2, vocabulary_size=encoder.vocab_size, embedding_size=64)
 trainer = PytorchModelTrainer(

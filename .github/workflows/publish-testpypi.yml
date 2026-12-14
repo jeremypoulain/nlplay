@@ -1,8 +1,10 @@
 name: Publish to TestPyPI
 
 # Manual rehearsal of the PyPI release: run this workflow from the Actions tab
-# (workflow_dispatch only, never on a tag) after configuring TestPyPI trusted
-# publishing for this repository and workflow (environment: testpypi).
+# (workflow_dispatch only, never on a tag). TestPyPI trusted publishing is
+# configured on test.pypi.org with project nlplay-ml, owner jeremypoulain,
+# repository nlplay, workflow publish-testpypi.yml and environment testpypi.
+# A version can be uploaded only once: bump it (e.g. 0.1.0rc2) to rehearse again.
 
 on:
   workflow_dispatch:
