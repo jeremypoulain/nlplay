@@ -523,6 +523,29 @@ def test_word_vectors_on_a_read_only_source_load_without_sidecars(tmp_path):
         assert not (tmp_path / "glove.npy").exists() and not (tmp_path / "wiki.meta.json").exists()
 
 
+@pytest.mark.parametrize("chunk_size", [1, 2, 50000])
+def test_in_memory_word_vectors_match_the_converted_sidecars(tmp_path, chunk_size):
+    # The read-only fallback parses chunk by chunk, with the same values and statistics as the conversion
+    text = "the 0.1 0.2 0.3\n\nnew york 1 2 3\nnan -4 5.5 6\nlast 7 8 9\n"
+    readable, writable = tmp_path / "ro", tmp_path / "rw"
+    readable.mkdir(), writable.mkdir()
+    (readable / "v.txt").write_text(text, encoding="utf8")
+    (writable / "v.txt").write_text(text, encoding="utf8")
+    expected_words, expected_vectors, expected_meta = load_word_vectors(str(writable / "v.txt"), chunk_size=chunk_size)
+    os.chmod(readable, 0o555)
+    try:
+        words, vectors, meta = load_word_vectors(str(readable / "v.txt"), chunk_size=chunk_size)
+    finally:
+        os.chmod(readable, 0o755)
+    assert words == expected_words == ["the", "new york", "nan", "last"]
+    assert vectors.dtype == np.float32 and vectors.shape == (4, 3)
+    np.testing.assert_array_equal(vectors, np.asarray(expected_vectors))
+    for key in ("dim", "count"):
+        assert meta[key] == expected_meta[key]
+    for key in ("mean", "std"):
+        assert meta[key] == pytest.approx(expected_meta[key])
+
+
 def test_cache_manager_size_and_clear(tmp_path):
     (tmp_path / "IMDB").mkdir()
     (tmp_path / "IMDB" / "train.csv").write_bytes(b"x" * 4096)
