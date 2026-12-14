@@ -1,26 +1,33 @@
 name: nlplay
 channels:
-- defaults
 - conda-forge
-- anaconda
-- pytorch
+- defaults
 dependencies:
-  - numpy=>1.17.4
-  - pandas
-  - python=3.7
-  - pytorch
-  - scikit-learn
-  - pyarrow>=0.15.1
+  - python>=3.10
+  - numpy>=1.26
+  - pandas>=2.1
+  - scipy>=1.11
+  - scikit-learn>=1.6
+  - pip
   - pip:
-    - tqdm
+    # PyTorch from pip, see the installation notes of the readme for the CUDA wheel of your GPU
+    - torch>=2.4
+    - joblib>=1.3
+    - tqdm>=4.66
+    - matplotlib>=3.8
+    - requests>=2.31
+    - PyYAML>=6.0
+    - blingfire>=0.1.8
+    - beautifulsoup4>=4.12
+    - keras_preprocessing>=1.1.2
     - git+https://github.com/facebookresearch/fastText.git
-    - pytest
-    - blingfire
-    - beautifulsoup4
-    - matplotlib
-    - hyperopt
-    - requests
-    - PyYAML
-    - matplotlib
-    - keras_preprocessing
-    - mlflow
+    - ninja>=1.11
+    - tokenizers>=0.23.2,<1
+    - transformers>=5.16
+    - sentence-transformers>=5.2
+    - huggingface_hub>=1.5
+    - safetensors>=0.8
+    - optuna>=4.0
+    - hyperopt>=0.2.7
+    - pytest>=8.0
+    - pytest-xdist>=3.5
