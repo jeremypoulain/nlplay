@@ -139,6 +139,8 @@ def test_divergence_and_non_finite_losses_stop_the_test():
 
 
 def test_flat_curve_gives_no_suggestion():
+    # Seeded: the weights barely move at these rates, so an unlucky batch order alone can lower the loss 1%
+    torch.manual_seed(0)
     model = TinyModel()
     finder = LRFinder(model, torch.optim.SGD(model.parameters(), lr=0.1), nn.CrossEntropyLoss())
     assert finder.range_test(make_loader(), start_lr=1e-9, end_lr=1e-8, num_iter=30) is None
