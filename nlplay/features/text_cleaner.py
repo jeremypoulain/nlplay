@@ -1,5 +1,6 @@
-import string
 import re
+
+import pandas as pd
 from blingfire import text_to_words
 from bs4 import BeautifulSoup
 from nlplay.features.text_expressions import *
@@ -54,19 +55,15 @@ def replace_html(text: str):
 
 
 def replace_en_contracted_forms_quick(text: str):
-    # specific
-    text = re.sub(r"won\'t", "will not", text)
-    text = re.sub(r"can\'t", "can not", text)
-
-    # general
-    text = re.sub(r"n\'t ", " not ", text)
-    text = re.sub(r"\'t ", " not ", text)
-    text = re.sub(r"\'re ", " are ", text)
-    text = re.sub(r"\'s ", " is ", text)
-    text = re.sub(r"\'d ", " would ", text)
-    text = re.sub(r"\'ll ", " will ", text)
-    text = re.sub(r"\'ve ", " have ", text)
-    text = re.sub(r"\'m ", " am ", text)
+    # Expand 's only for unambiguous pronouns; leave possessives intact.
+    text = re.sub(r"\bwon't(?=\W|$)", "will not", text)
+    text = re.sub(r"\bcan't(?=\W|$)", "can not", text)
+    text = re.sub(r"n't(?=\W|$)", " not", text)
+    for suffix, expansion in (("'re", " are"), ("'d", " would"),
+                              ("'ll", " will"), ("'ve", " have"), ("'m", " am")):
+        text = re.sub(re.escape(suffix) + r"(?=\W|$)", expansion, text)
+    text = re.sub(r"\b(it|he|she|that|there|what|who|where|here)'s(?=\W|$)",
+                  r"\1 is", text)
 
     return text
 
@@ -78,10 +75,13 @@ def replace_en_contracted_forms_full(text: str):
 
 
 def base_cleaner(text: str):
-    text = text.lower()
+    if not isinstance(text, str):
+        if pd.isna(text):
+            return ""
+        text = str(text)
+    text = replace_html(text.lower())
     text = normalize_all_quotes(text)
     text = replace_en_contracted_forms_quick(text)
-    text = replace_html(text)
     text = blingf_tokenizer(text)
     return text
 

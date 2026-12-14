@@ -8,6 +8,8 @@ from sklearn.preprocessing import LabelEncoder
 from nlplay.utils.parlib import parallelApply
 from nlplay.utils.utils import get_elapsed_time
 
+logger = logging.getLogger(__name__)
+
 
 class DataVectorizer(object):
     def __init__(self, preprocessing_function=None, preprocess_ncore=4,
@@ -47,21 +49,48 @@ class DataVectorizer(object):
         self.eos_token = '</s>'
         self.sos_token = '<s>'
         self.reserved_tokens = [self.padding_token, self.unknown_token, self.eos_token, self.sos_token]
-        self.index2w = self.reserved_tokens
-        self.w2index = {token: index for index, token in enumerate(self.reserved_tokens)}
+        self._reset_vocabulary()
         self.unknown_index = self.w2index['<unk>']
         self.padding_index = self.w2index['<pad>']
 
-        logging.getLogger(__name__)
+    def _reset_vocabulary(self, tokens=()):
+        # A copy: index2w grows with the fitted tokens, reserved_tokens must not
+        self.index2w = [*self.reserved_tokens, *tokens]
+        self.w2index = {token: index for index, token in enumerate(self.index2w)}
+
+
+    def _build_vectorizer(self):
+        if self.preprocess_func is None:
+            re_tok = re.compile('([%s“”¨«»®´·º½¾¿¡§£₤‘’])' % string.punctuation)
+            tokenizer = lambda x: re_tok.sub(r' \1 ', x).split()
+            self.vectorizer = CountVectorizer(tokenizer=tokenizer, token_pattern=None,
+                                              ngram_range=self.ngram_range, min_df=self.min_df, max_df=self.max_df,
+                                              max_features=self.max_features, stop_words=self.stop_words,
+                                              lowercase=True)
+        else:
+            self.vectorizer = CountVectorizer(tokenizer=None,
+                                              ngram_range=self.ngram_range, min_df=self.min_df, max_df=self.max_df,
+                                              max_features=self.max_features, stop_words=self.stop_words)
+
+    def _set_analyzer(self):
+        self._preprocess = self.vectorizer.build_preprocessor()
+        self._tokenize = self.vectorizer.build_tokenizer()
+        self._stop_words = self.vectorizer.get_stop_words()
 
     def load(self):
-        pass
+        raise NotImplementedError(
+            "DataVectorizer has no standalone persistence, save its fitted vocabulary alongside the model as "
+            "nlplay.models.pytorch.classifiers.exam does (load_exam_checkpoint)"
+        )
 
     def save(self):
-        pass
+        raise NotImplementedError(
+            "DataVectorizer has no standalone persistence, save its fitted vocabulary alongside the model as "
+            "nlplay.models.pytorch.classifiers.exam does (load_exam_checkpoint)"
+        )
 
     def fit_transform(self, X, y=None):
-        logging.info("DataVectorizer.fit_transform running...")
+        logger.info("DataVectorizer.fit_transform running...")
         start_time = time.time()
 
         # Apply pre-processing function
@@ -77,30 +106,19 @@ class DataVectorizer(object):
             else:
                 _y = np.asarray(y)
 
-        if self.preprocess_func is None:
-            re_tok = re.compile('([%s“”¨«»®´·º½¾¿¡§£₤‘’])' % string.punctuation)
-            tokenizer = lambda x: re_tok.sub(r' \1 ', x).split()
-            self.vectorizer = CountVectorizer(tokenizer=tokenizer,
-                                              ngram_range=self.ngram_range, min_df=self.min_df, max_df=self.max_df,
-                                              max_features=self.max_features, stop_words=self.stop_words,
-                                              lowercase=True)
-        else:
-            self.vectorizer = CountVectorizer(tokenizer=None,
-                                              ngram_range=self.ngram_range, min_df=self.min_df, max_df=self.max_df,
-                                              max_features=self.max_features, stop_words=self.stop_words)
+        self._build_vectorizer()
         self.vectorizer.fit_transform(_X)
-        kept_tokens = set(self.vectorizer.vocabulary_.keys())
-
-        for token in kept_tokens:
-            self.index2w.append(token)
-            self.w2index[token] = len(self.index2w) - 1
+        self._set_analyzer()
+        # In the CountVectorizer's (sorted) order: the ids must not depend on the process' string hash seed,
+        # and a refit replaces the previous vocabulary
+        vocabulary = self.vectorizer.vocabulary_
+        self._reset_vocabulary(sorted(vocabulary, key=vocabulary.get))
         self.vocab_size = len(self.index2w)
-        del kept_tokens
 
         # transform sentences into list of word indexes
         _X = self.texts_to_sequences(_X)
 
-        logging.info("   DataVectorizer.fit_transform completed - Time elapsed: " + get_elapsed_time(start_time))
+        logger.info("   DataVectorizer.fit_transform completed - Time elapsed: " + get_elapsed_time(start_time))
 
         if y is not None:
             return _X, _y
@@ -109,7 +127,7 @@ class DataVectorizer(object):
 
     def transform(self, X, y=None):
 
-        logging.info("   DataVectorizer.transform running...")
+        logger.info("   DataVectorizer.transform running...")
         start_time = time.time()
 
         # Apply pre-processing function
@@ -123,10 +141,9 @@ class DataVectorizer(object):
             _y = np.asarray(y)
 
         # transform sentences into list of word indexes
-        self.vectorizer.transform(X)
         _X = self.texts_to_sequences(_X)
 
-        logging.info("   DataVectorizer.transform completed - Time elapsed: " + get_elapsed_time(start_time))
+        logger.info("   DataVectorizer.transform completed - Time elapsed: " + get_elapsed_time(start_time))
 
         if y is not None:
             return _X, _y
@@ -146,9 +163,27 @@ class DataVectorizer(object):
     def texts_to_sequences_generator(self, texts):
         for text in texts:
             if self.use_unk_tok:
-                yield [self.w2index.get(word, self.unknown_index) for word in text.split()]
+                yield [self.w2index.get(word, self.unknown_index) for word in self.analyze(text)]
             else:
-                yield [self.w2index[word] for word in text.split() if word in self.w2index]
+                yield [self.w2index[word] for word in self.analyze(text) if word in self.w2index]
+
+    def analyze(self, text):
+        """
+        Terms of a text as the fitted CountVectorizer builds its vocabulary: same preprocessing, tokenizer,
+        stop words and n-grams, so that no vocabulary term is missed when encoding.
+        :param text: raw text.
+        :returns: the n-grams starting at each token, in text order, so that truncating a sequence cuts the
+            text rather than all the n-grams of one size.
+        """
+        tokens = self._tokenize(self._preprocess(text))
+        if self._stop_words:
+            tokens = [token for token in tokens if token not in self._stop_words]
+        min_n, max_n = self.ngram_range
+        return [
+            " ".join(tokens[i:i + n])
+            for i in range(len(tokens))
+            for n in range(min_n, min(max_n, len(tokens) - i) + 1)
+        ]
 
     def sequences_to_texts(self, sequences):
         """Transforms each sequence into a list of text.
@@ -163,7 +198,4 @@ class DataVectorizer(object):
 
     def sequences_to_texts_generator(self, sequences):
         for seq in sequences:
-            if self.use_unk_tok:
-                yield [self.index2w.get(idx, self.unknown_index) for idx in seq]
-            else:
-                yield [self.index2w[idx] for idx in seq]
+            yield [self.index2w[idx] for idx in seq]
