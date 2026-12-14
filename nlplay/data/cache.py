@@ -1,12 +1,87 @@
-import os
-import zipfile
-import tarfile
+import glob
+import gzip
+import hashlib
+import inspect
+import importlib.metadata
+import json
 import logging
-import pandas as pd
+import os
+import shutil
+import tarfile
+import zipfile
+import zlib
 from enum import Enum
 from pathlib import Path
+from tempfile import TemporaryDirectory
+
+import numpy as np
+import pandas as pd
+
+from nlplay.features import text_expressions
 from nlplay.utils import utils
+from nlplay.utils.parlib import parallelApply
 from nlplay.utils.utils import download_file_from_google_drive, download_from_url
+
+CONFIG_FILE = os.path.join(Path(os.path.abspath(__file__)).parent.parent, "config", "cache_config.yml")
+PREPROCESSED_FOLDER = "preprocessed"
+
+
+_ARCHIVE_SUFFIXES = {".gz", ".zip", ".tar"}
+
+
+def _nonempty_file(path):
+    path = Path(path)
+    return path.is_file() and path.stat().st_size > 0
+
+
+def _require_cache_files(paths, archive):
+    missing = [Path(path).name for path in paths if not _nonempty_file(path)]
+    if missing:
+        raise FileNotFoundError(f"{archive} did not provide the required files: {', '.join(missing)}")
+
+
+def _download_cache_file(info, destination):
+    destination = Path(destination)
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(dir=destination.parent) as staging:
+        partial = Path(staging) / destination.name
+        if info["dl_src"] == "gdrive":
+            download_file_from_google_drive(info["dl_url"], partial, info["dl_size"])
+        else:
+            download_from_url(info["dl_url"], partial)
+        _require_cache_files([partial], info["dl_url"])
+        os.replace(partial, destination)
+
+
+def _extract_archive(archive, folder):
+    if archive.suffix == ".zip":
+        with zipfile.ZipFile(archive) as source:
+            for member in source.infolist():
+                if not member.is_dir():
+                    with source.open(member) as reader, (folder / Path(member.filename).name).open("wb") as writer:
+                        shutil.copyfileobj(reader, writer)
+    else:
+        with tarfile.open(archive, "r:*") as source:
+            for member in source:
+                if member.isreg():
+                    with source.extractfile(member) as reader, (folder / Path(member.name).name).open("wb") as writer:
+                        shutil.copyfileobj(reader, writer)
+
+
+def _prepare_archive(info, archive, staging, force_dl, required_names=()):
+    required = [staging / name for name in required_names]
+    if not force_dl and _nonempty_file(archive):
+        try:
+            _extract_archive(archive, staging)
+            _require_cache_files(required, archive)
+            return
+        except (tarfile.TarError, zipfile.BadZipFile, gzip.BadGzipFile, zlib.error, EOFError, FileNotFoundError):
+            for path in staging.iterdir():
+                path.unlink()
+            logging.info("Cached archive is incomplete or invalid, downloading it again: %s", archive)
+    _download_cache_file(info, archive)
+    _extract_archive(archive, staging)
+    _require_cache_files(required, archive)
 
 
 class WV(Enum):
@@ -15,6 +90,9 @@ class WV(Enum):
     )  # Where XX is the language code ie FR-French
     FASTTEXT_ENWIKI_300 = "FASTTEXT_ENWIKI_300"
     FASTTEXT_ENWIKI_SUB_300 = "FASTTEXT_ENWIKI_SUB_300"
+    FASTTEXT_SIMPLEWIKI_300 = "FASTTEXT_SIMPLEWIKI_300"
+    FASTTEXT_SCOTSWIKI_300 = "FASTTEXT_SCOTSWIKI_300"
+    FASTTEXT_OLDENGLISHWIKI_300 = "FASTTEXT_OLDENGLISHWIKI_300"
     FASTTEXT_ENCC_300 = "FASTTEXT_ENCC_300"
     FASTTEXT_ENCC_SUB_300 = "FASTTEXT_ENCC_SUB_300"
     GLOVE_EN6B_50 = "GLOVE_EN6B_50"
@@ -48,34 +126,45 @@ class WordVectorsManager(object):
     """
     Class to automatically download & send back a Glove/Fasttext/... pretrained vectors text file
     """
-    def __init__(self, model_name=WV.FASTTEXT_ENWIKI_300.value, ft_language_code="da"):
+    def __init__(self, model_name=WV.FASTTEXT_ENWIKI_300.value, ft_language_code="da", cache_dir=None):
         self.model_name = model_name
         self.ft_language_code = ft_language_code.lower()
         self.module_folder = Path(os.path.abspath(__file__)).parent.parent
-        self.config_file = os.path.join(self.module_folder, "config", "cache_config.yml")
+        self.config_file = CONFIG_FILE
         self.cfg = utils.read_config(self.config_file)
+        self.cache_dir = cache_dir
         logging.getLogger(__name__)
 
     def get_wv_path(self):
-        wv_nfo = self.get_wv_info()
-        if wv_nfo["is_downloaded"] is False:
+        info = self.get_wv_info()
+        if not info["is_downloaded"]:
             self._download()
-        return wv_nfo["wv_file_path"]
+        return info["wv_file_path"]
 
     def _get_data_folder(self):
-        data_cache_path = str(self.cfg["data_cache_path"])
-        if "{home}" in data_cache_path:
-            data_cache_path = data_cache_path.format(home=Path.home())
-        return Path(data_cache_path)
+        return get_cache_folder(self.cfg, self.cache_dir)
 
     def get_wv_list(self):
-        return list(self.cfg["model_name"])
+        return list(self.cfg["pretrained_vectors"])
+
+    def clear_cache(self, binary_only=True, dry_run=False):
+        """
+        Remove the binary copy of the vectors built by load_word_vectors, or the
+        whole vector files too when binary_only is False.
+        """
+        wv_nfo = self.get_wv_info()
+        stem = os.path.splitext(wv_nfo["wv_file_path"])[0]
+        paths = [stem + ext for ext in _WV_BINARY_EXTS]
+        if not binary_only:
+            paths.append(wv_nfo["wv_file_path"])
+        return CacheManager(self._get_data_folder()).clear(*paths, dry_run=dry_run)
 
     def get_wv_info(self):
         root_key = "pretrained_vectors"
 
         cache_dir = self._get_data_folder()
-        mdl_familly = self.cfg[root_key][self.model_name]["mdl_familly"]
+        model_config = self.cfg[root_key][self.model_name]
+        mdl_familly = model_config.get("mdl_familly", self.model_name)
 
         dl_src = self.cfg[root_key][self.model_name]["type_url"]
         dl_size = self.cfg[root_key][self.model_name]["size"]
@@ -92,8 +181,11 @@ class WordVectorsManager(object):
         else:
             wv_file_name = self.cfg[root_key][self.model_name]["wv_file"]
             dl_url = self.cfg[root_key][self.model_name]["url"]
-        wv_file_path = os.path.join(wv_folder, wv_file_name)
-        is_downloaded = os.path.exists(wv_file_path)
+        # The old Wiki cache used a single filename for both variants.
+        # Keep their archives reusable but give the extracted files distinct paths.
+        vector_folder = os.path.join(wv_folder, model_config.get("cache_subdir", ""))
+        wv_file_path = os.path.join(vector_folder, wv_file_name)
+        is_downloaded = _nonempty_file(wv_file_path)
 
         dic = {
             "mdl_name": self.model_name,
@@ -110,103 +202,98 @@ class WordVectorsManager(object):
         return dic
 
     def _download(self, force_dl=False, delete_archive=True):
+        info = self.get_wv_info()
+        if info["is_downloaded"] and not force_dl:
+            return
 
-        wv_nfo = self.get_wv_info()
+        output = Path(info["wv_file_path"])
+        folder = Path(info["wv_folder"])
+        folder.mkdir(parents=True, exist_ok=True)
+        archive = folder / os.path.basename(info["dl_url"])
+        if info["dl_src"] == "gdrive" or archive.suffix not in _ARCHIVE_SUFFIXES:
+            _download_cache_file(info, output)
+            return
 
-        dl_url = wv_nfo["dl_url"]
-        dl_src = wv_nfo["dl_src"]
-        dl_filename = os.path.basename(dl_url)
-        dl_filename_ext = Path(dl_filename).suffix
-        if dl_filename_ext in [".gz", ".zip", ".tar"]:
-            is_archive = True
-        else:
-            is_archive = False
-        dl_size = wv_nfo["dl_size"]
-        dl_dest_folder = wv_nfo["wv_folder"]
-        dl_dest_file = os.path.join(wv_nfo["wv_folder"], dl_filename)
-        if "FASTTEXT_XX" in self.model_name:
-            logging.info(
-                "Downloading Pretrained vectors : {}...".format(
-                    self.model_name.replace("XX", self.ft_language_code.upper())
-                )
-            )
-        else:
-            logging.info(
-                "Downloading Pretrained vectors : {}...".format(self.model_name)
-            )
-        if force_dl or not os.path.exists(dl_dest_file):
-            if not os.path.exists(dl_dest_folder):
-                os.makedirs(dl_dest_folder)
-            if dl_src == "gdrive":
-                download_file_from_google_drive(dl_url, dl_dest_file, dl_size)
-            else:
-                download_from_url(dl_url, dl_dest_file)
+        with TemporaryDirectory(dir=folder) as staging:
+            staging = Path(staging)
+            required = () if info["mdl_familly"] == "FASTTEXT" else (output.name,)
+            _prepare_archive(info, archive, staging, force_dl, required)
+            vector = staging / output.name
+            if not _nonempty_file(vector) and info["mdl_familly"] == "FASTTEXT":
+                # Some fastText archives use the same internal .vec name for both variants.
+                candidates = [path for path in staging.glob("*.vec") if _nonempty_file(path)]
+                if len(candidates) == 1:
+                    vector = candidates[0]
+            _require_cache_files([vector], archive)
 
-            if is_archive:
-                logging.info("Extracting Archive Data...")
-                if dl_filename_ext == ".gz":
-                    tar = tarfile.open(dl_dest_file, "r:gz")
-                    for member in tar.getmembers():
-                        if member.isreg():
-                            member.name = os.path.basename(member.name)
-                            tar.extract(member, dl_dest_folder)
-                    tar.close()
-                    logging.info("Extraction completed!")
-
-                elif dl_filename_ext == ".tar":
-                    tar = tarfile.open(dl_dest_file, "r:")
-                    for member in tar.getmembers():
-                        if member.isreg():
-                            member.name = os.path.basename(member.name)
-                            tar.extract(member, dl_dest_folder)
-                    tar.close()
-                    logging.info("Extraction completed!")
-
-                elif dl_filename_ext == ".zip":
-                    with zipfile.ZipFile(dl_dest_file, "r") as zip_ref:
-                        zip_ref.extractall(dl_dest_folder)
-                    logging.info("Extraction completed!")
-
-                if delete_archive:
-                    logging.info("Deleting Archived Data...")
-                    os.remove(dl_dest_file)
-                    logging.info("Archive deletion completed!")
+            output.parent.mkdir(parents=True, exist_ok=True)
+            if info["mdl_familly"] == "GLOVE":
+                # The 6B archive supplies all four dimensions.
+                for path in staging.glob("*.txt"):
+                    if path != vector and _nonempty_file(path) and not _nonempty_file(folder / path.name):
+                        os.replace(path, folder / path.name)
+            os.replace(vector, output)
+        if delete_archive:
+            archive.unlink(missing_ok=True)
 
 
 class DSManager(object):
     """
     Class to automatically download & send back a dataset csv files
     """
-    def __init__(self, dataset_name=DS.IMDB.value):
+    def __init__(self, dataset_name=DS.IMDB.value, cache_dir=None):
         self.dataset_name = dataset_name
         self.module_folder = Path(os.path.abspath(__file__)).parent.parent
-        self.config_file = os.path.join(self.module_folder, "config", "cache_config.yml")
+        self.config_file = CONFIG_FILE
         self.cfg = utils.read_config(self.config_file)
+        self.cache_dir = cache_dir
         logging.getLogger(__name__)
 
-    def get_partition_paths(self):
+    def get_partition_paths(self, preprocess_func=None, preprocess_ncore=3, force_rebuild=False):
+        """
+        Return the train/test/val csv paths, downloading the dataset if needed.
+        With a preprocess_func, the text column of each partition is cleaned once and
+        the cleaned csv files, cached under the preprocessed folder, are returned instead.
+        """
         ds_nfo = self._get_ds_info()
         if ds_nfo["is_downloaded"] is False:
             self._download()
 
-        train_file = None
-        test_file = None
-        val_file = None
+        paths = [ds_nfo["train_file_path"], ds_nfo["test_file_path"], ds_nfo["val_file_path"]]
+        if preprocess_func is not None:
+            paths = [
+                None
+                if path is None
+                else preprocess_csv(
+                    path,
+                    preprocess_func,
+                    text_col=ds_nfo["text_col"],
+                    header=ds_nfo["header"],
+                    ncore=preprocess_ncore,
+                    cache_dir=self._get_preprocessed_folder(),
+                    force_rebuild=force_rebuild,
+                )
+                for path in paths
+            ]
 
-        if ds_nfo["train_file_path"] is not None:
-            train_file = ds_nfo["train_file_path"]
-        if ds_nfo["test_file_path"] is not None:
-            test_file = ds_nfo["test_file_path"]
-        if ds_nfo["val_file_path"] is not None:
-            val_file = ds_nfo["val_file_path"]
-
+        train_file, test_file, val_file = paths
         return train_file, test_file, val_file
 
+    def _get_preprocessed_folder(self):
+        return os.path.join(self._get_data_folder(), PREPROCESSED_FOLDER, self.dataset_name)
+
+    def clear_cache(self, preprocessed_only=True, dry_run=False):
+        """
+        Remove the cleaned csv files of this dataset, or the downloaded files too
+        when preprocessed_only is False.
+        """
+        paths = [self._get_preprocessed_folder()]
+        if not preprocessed_only:
+            paths.append(self._get_ds_info()["dl_dest_folder"])
+        return CacheManager(self._get_data_folder()).clear(*paths, dry_run=dry_run)
+
     def _get_data_folder(self):
-        data_cache_path = str(self.cfg["data_cache_path"])
-        if "{home}" in data_cache_path:
-            data_cache_path = data_cache_path.format(home=Path.home())
-        return Path(data_cache_path)
+        return get_cache_folder(self.cfg, self.cache_dir)
 
     def get_ds_list(self):
         return list(self.cfg["datasets"])
@@ -233,7 +320,6 @@ class DSManager(object):
         val_file_name = self.cfg[root_key][self.dataset_name]["val_file"]
         label_file_name = self.cfg[root_key][self.dataset_name]["label_file"]
         train_file_path = os.path.join(dest_folder, train_file_name)
-        is_downloaded = os.path.exists(train_file_path)
         test_file_path = os.path.join(dest_folder, test_file_name)
         if val_file_name == "None":
             val_file_name = None
@@ -248,7 +334,9 @@ class DSManager(object):
 
         dic = {
             "dataset_name": self.dataset_name,
-            "is_downloaded": is_downloaded,
+            "is_downloaded": all(
+                _nonempty_file(path) for path in (train_file_path, test_file_path, val_file_path) if path is not None
+            ),
             "dl_url": url,
             "dl_src": src,
             "dl_filename": dl_fname,
@@ -271,74 +359,41 @@ class DSManager(object):
         return dic
 
     def _download(self, dataset_name=None, force_dl=False, delete_archive=True):
-
         if dataset_name == "ALL":
-            ds_list = self.get_ds_list()
-            for i in range(len(ds_list)):
-                self._download(ds_list[i], force_dl, delete_archive)
-        else:
-            if dataset_name is not None:
-                self.dataset_name = dataset_name
-            ds_nfo = self._get_ds_info()
+            for name in self.get_ds_list():
+                self._download(name, force_dl, delete_archive)
+            return
+        if dataset_name is not None:
+            self.dataset_name = dataset_name
+        info = self._get_ds_info()
+        if info["is_downloaded"] and not force_dl:
+            return
 
-            dl_url = ds_nfo["dl_url"]
-            dl_src = ds_nfo["dl_src"]
-            dl_filename = ds_nfo["dl_filename"]
-            dl_filename_ext = Path(dl_filename).suffix
-            if dl_filename_ext in [".gz", ".zip", ".tar"]:
-                is_archive = True
+        folder = Path(info["dl_dest_folder"])
+        folder.mkdir(parents=True, exist_ok=True)
+        archive = Path(info["dl_dest_file"])
+        partitions = [info[key] for key in ("train_file_name", "test_file_name", "val_file_name") if info[key]]
+        with TemporaryDirectory(dir=folder) as staging:
+            staging = Path(staging)
+            if archive.suffix in _ARCHIVE_SUFFIXES:
+                _prepare_archive(info, archive, staging, force_dl, partitions)
             else:
-                is_archive = False
-            dl_size = ds_nfo["dl_size"]
-            dl_dest_folder = ds_nfo["dl_dest_folder"]
-            dl_dest_file = ds_nfo["dl_dest_file"]
+                _download_cache_file(info, staging / archive.name)
+                _require_cache_files([staging / name for name in partitions], archive)
+            self._apply_post_dl_reformating(self.dataset_name, folder=staging)
+            # Publish partitions only after extraction and reformatting have completed.
+            for path in staging.iterdir():
+                os.replace(path, folder / path.name)
+        if delete_archive and archive.suffix in _ARCHIVE_SUFFIXES:
+            archive.unlink(missing_ok=True)
 
-            logging.info("Downloading Dataset : {}...".format(self.dataset_name))
-            if force_dl or not os.path.exists(dl_dest_folder):
-
-                if not os.path.exists(dl_dest_folder):
-                    os.makedirs(dl_dest_folder)
-                if dl_src == "gdrive":
-                    download_file_from_google_drive(dl_url, dl_dest_file, dl_size)
-                else:
-                    download_from_url(dl_url, dl_dest_file)
-
-                if is_archive:
-                    logging.info("Extracting Archive Data...")
-                    if dl_filename_ext == ".gz":
-                        tar = tarfile.open(dl_dest_file, "r:gz")
-                        for member in tar.getmembers():
-                            if member.isreg():
-                                member.name = os.path.basename(member.name)
-                                tar.extract(member, dl_dest_folder)
-                        tar.close()
-                        logging.info("Extraction Completed!")
-
-                    elif dl_filename_ext == ".tar":
-                        tar = tarfile.open(dl_dest_file, "r:")
-                        for member in tar.getmembers():
-                            if member.isreg():
-                                member.name = os.path.basename(member.name)
-                                tar.extract(member, dl_dest_folder)
-                        tar.close()
-                        logging.info("Extraction Completed!")
-
-                    elif dl_filename_ext == ".zip":
-                        with zipfile.ZipFile(dl_dest_file, "r") as zip_ref:
-                            zip_ref.extractall(dl_dest_folder)
-                        logging.info("Extraction Completed!")
-
-                    if delete_archive:
-                        logging.info("Deleting Archived Data...")
-                        os.remove(dl_dest_file)
-                        logging.info("Archive Deletion Completed!")
-
-                    self._apply_post_dl_reformating(self.dataset_name)
-
-    def _apply_post_dl_reformating(self, dataset_name=DS.IMDB.value):
+    def _apply_post_dl_reformating(self, dataset_name=DS.IMDB.value, *, folder=None):
         if dataset_name is not None:
             self.dataset_name = dataset_name
         nfo = self._get_ds_info()
+        if folder is not None:
+            for split in ("train", "test"):
+                nfo[f"{split}_file_path"] = folder / nfo[f"{split}_file_name"]
         text_col = nfo["text_col"]
         lbl_col = nfo["lbl_col"]
 
@@ -349,34 +404,27 @@ class DSManager(object):
             DS.DBPEDIA.value,
             DS.SOGOU.value,
             DS.YAHOO.value,
+            DS.YELP_FULL.value,
+            DS.YELP_POLARITY.value,
         ]:
             logging.info("Reformating dataset : {}...".format(dataset_name))
             logging.info("Aggregating text columns all-together...")
             df_train = pd.read_csv(nfo["train_file_path"], header=nfo["header"])
             df_test = pd.read_csv(nfo["test_file_path"], header=nfo["header"])
 
+            # Title, content (and answer for YAHOO) are merged in the text column,
+            # YELP has a single text column that only needs its line breaks unescaped
             if dataset_name == DS.YAHOO.value:
-                df_train[df_train.columns[text_col]] = (
-                    df_train[df_train.columns[1]]
-                    + " "
-                    + df_train[df_train.columns[2]]
-                    + " "
-                    + df_test[df_test.columns[3]]
-                )
-                df_test[df_test.columns[text_col]] = (
-                    df_test[df_test.columns[1]]
-                    + " "
-                    + df_test[df_test.columns[2]]
-                    + " "
-                    + df_test[df_test.columns[3]]
-                )
+                text_cols = [1, 2, 3]
+            elif dataset_name in [DS.YELP_FULL.value, DS.YELP_POLARITY.value]:
+                text_cols = [1]
             else:
-                df_train[df_train.columns[text_col]] = (
-                    df_train[df_train.columns[1]] + " " + df_train[df_train.columns[2]]
-                )
-                df_test[df_test.columns[text_col]] = (
-                    df_test[df_test.columns[1]] + " " + df_test[df_test.columns[2]]
-                )
+                text_cols = [1, 2]
+            # Class indexes start at 1 in these datasets, shifted to start at 0 as elsewhere
+            label_offset = df_train[df_train.columns[lbl_col]].min()
+            for df in (df_train, df_test):
+                df[df.columns[text_col]] = _join_text_columns(df, text_cols)
+                df[df.columns[lbl_col]] = df[df.columns[lbl_col]] - label_offset
 
             df_train = df_train[[df_train.columns[lbl_col], df_train.columns[text_col]]]
             df_test = df_test[[df_test.columns[lbl_col], df_test.columns[text_col]]]
@@ -397,3 +445,330 @@ class DSManager(object):
             )
 
             logging.info("Aggregation of text columns completed!")
+
+
+def _join_text_columns(df, cols):
+    """
+    Concatenate text columns row-wise. Missing fields count as empty strings rather than
+    turning the whole row into NaN, and the escaped "\\n" line breaks of the
+    Zhang et al. csv files are replaced by spaces.
+    """
+    text = df[df.columns[cols[0]]].fillna("").astype(str)
+    for col in cols[1:]:
+        part = df[df.columns[col]].fillna("").astype(str)
+        text = text.where(part == "", text + " " + part)
+    return text.str.replace("\\n", " ", regex=False).str.strip()
+
+
+def get_cache_folder(cfg=None, cache_dir=None):
+    if cache_dir is not None:
+        return Path(cache_dir)
+    if cfg is None:
+        cfg = utils.read_config(CONFIG_FILE)
+    data_cache_path = str(cfg["data_cache_path"])
+    if "{home}" in data_cache_path:
+        data_cache_path = data_cache_path.format(home=Path.home())
+    return Path(data_cache_path)
+
+
+def _file_signature(path):
+    stat = os.stat(path)
+    return {"path": os.path.abspath(path), "size": stat.st_size, "mtime_ns": stat.st_mtime_ns}
+
+
+def _func_signature(func):
+    """
+    Identify a preprocessing function by name and code. For a function defined in an
+    importable module, the whole module source is hashed so that editing a helper it
+    calls also invalidates the cache. The built-in text cleaner also includes its
+    expression module and tokenizer dependency versions. Other imported helpers
+    are not tracked; use force_rebuild=True after changing them.
+    """
+    name = "{}.{}".format(func.__module__, getattr(func, "__qualname__", repr(func)))
+    module = inspect.getmodule(func)
+    try:
+        if module is not None and module.__name__ != "__main__":
+            source = inspect.getsource(module)
+        else:
+            source = inspect.getsource(func)
+    except (OSError, TypeError):
+        code = getattr(func, "__code__", None)
+        source = repr((code.co_code, code.co_consts)) if code is not None else repr(func)
+    if func.__module__ == "nlplay.features.text_cleaner":
+        source += inspect.getsource(text_expressions)
+        for dependency in ("blingfire", "beautifulsoup4"):
+            try:
+                source += importlib.metadata.version(dependency)
+            except importlib.metadata.PackageNotFoundError:
+                source += "missing:" + dependency
+    return name, hashlib.sha1(source.encode("utf8")).hexdigest()
+
+
+def _atomic_write(path, write_func):
+    tmp_path = "{}.tmp{}".format(path, os.getpid())
+    try:
+        write_func(tmp_path)
+        os.replace(tmp_path, path)
+    finally:
+        if os.path.exists(tmp_path):
+            os.remove(tmp_path)
+
+
+def preprocess_csv(
+    csv_file,
+    preprocess_func,
+    text_col=0,
+    header=0,
+    sep=",",
+    encoding="utf8",
+    ncore=3,
+    cache_dir=None,
+    force_rebuild=False,
+):
+    """
+    Apply preprocess_func to the text column of csv_file and cache the result as a csv
+    with the same layout, so it can be passed to any loader in place of the original
+    file (without its preprocess_func). The cache is rebuilt whenever the source file or
+    the function code changes, and the stale copy made by the same function is removed.
+    :param cache_dir: folder of the cleaned files, defaults to
+                      {data_cache_path}/preprocessed/<source folder name>
+    :return: path of the cleaned csv file
+    """
+    if cache_dir is None:
+        cache_dir = os.path.join(
+            get_cache_folder(), PREPROCESSED_FOLDER, Path(csv_file).resolve().parent.name
+        )
+    func_name, func_hash = _func_signature(preprocess_func)
+    meta = {
+        "source": _file_signature(csv_file),
+        "func": func_name,
+        "func_hash": func_hash,
+        "text_col": text_col,
+        "header": header,
+        "sep": sep,
+        "encoding": encoding,
+    }
+    key = hashlib.sha1(json.dumps(meta, sort_keys=True).encode("utf8")).hexdigest()[:12]
+    stem = Path(csv_file).stem
+    out_file = os.path.join(cache_dir, "{}.{}.csv".format(stem, key))
+    meta_file = out_file + ".json"
+
+    if os.path.exists(out_file) and os.path.exists(meta_file) and not force_rebuild:
+        logging.info("Loading preprocessed data : {}".format(out_file))
+        return out_file
+
+    logging.info("Preprocessing {} with {}...".format(csv_file, func_name))
+    os.makedirs(cache_dir, exist_ok=True)
+    # Only the stale copy of this very source and function is dropped, other
+    # preprocessing functions keep their own cached files
+    for old_meta_file in glob.glob(os.path.join(cache_dir, glob.escape(stem) + ".*.csv.json")):
+        with open(old_meta_file, encoding="utf8") as f:
+            old_meta = json.load(f)
+        if (
+            old_meta["source"]["path"] == meta["source"]["path"]
+            and old_meta["func"] == func_name
+        ):
+            for path in (old_meta_file[: -len(".json")], old_meta_file):
+                if os.path.exists(path):
+                    os.remove(path)
+
+    df = pd.read_csv(csv_file, sep=sep, encoding=encoding, header=header)
+    # Empty documents are read as NaN, which text cleaners can't handle
+    text = df[df.columns[text_col]].fillna("")
+    df[df.columns[text_col]] = parallelApply(text, preprocess_func, ncore)
+    _atomic_write(
+        out_file,
+        lambda path: df.to_csv(
+            path, sep=sep, encoding=encoding, header=header is not None, index=False
+        ),
+    )
+    # The metadata is written last, it marks the csv file as complete
+    _atomic_write(meta_file, lambda path: Path(path).write_text(json.dumps(meta, indent=2), encoding="utf8"))
+    logging.info("Preprocessed data cached : {}".format(out_file))
+    return out_file
+
+
+_WV_BINARY_EXTS = (".npy", ".vocab.txt", ".meta.json")
+
+
+def load_word_vectors(vec_file, force_rebuild=False, chunk_size=50000):
+    """
+    Load a Glove/Fasttext text vectors file. The first call converts it into a float32
+    .npy matrix plus a .vocab.txt word list next to it, later calls memory-map the matrix.
+    :return: (words, vectors, meta) with vectors of shape (len(words), dim) and meta
+             holding the source signature, dim and the mean/std of all the values
+    """
+    stem = os.path.splitext(vec_file)[0]
+    npy_file, vocab_file, meta_file = [stem + ext for ext in _WV_BINARY_EXTS]
+    source = _file_signature(vec_file)
+
+    meta = None
+    if not force_rebuild and all(os.path.exists(p) for p in (npy_file, vocab_file, meta_file)):
+        with open(meta_file, encoding="utf8") as f:
+            meta = json.load(f)
+        if meta["source"] != source:
+            meta = None
+    if meta is None:
+        meta = _convert_word_vectors(vec_file, npy_file, vocab_file, meta_file, source, chunk_size)
+
+    with open(vocab_file, encoding="utf8", newline="") as f:
+        words = f.read().split("\n")[:-1]
+    vectors = np.load(npy_file, mmap_mode="r")
+    return words, vectors, meta
+
+
+def _read_vec_lines(vec_file):
+    # Binary read so that only "\n" ends a line: some Glove tokens hold "\r" characters
+    with open(vec_file, "rb") as f:
+        for raw_line in f:
+            yield raw_line.decode("utf8", errors="replace").rstrip()
+
+
+def _convert_word_vectors(vec_file, npy_file, vocab_file, meta_file, source, chunk_size):
+    logging.info("Converting pretrained vectors to binary format : {}...".format(vec_file))
+    # A leftover metadata file would validate a half-written conversion
+    if os.path.exists(meta_file):
+        os.remove(meta_file)
+
+    first = next(_read_vec_lines(vec_file), None)
+    if not first:
+        raise ValueError("No vectors found in {}".format(vec_file))
+    first = first.split(" ")
+    # Fasttext .vec files start with a "<count> <dim>" header line
+    has_header = len(first) == 2 and all(p.isdigit() for p in first)
+    dim = int(first[1]) if has_header else len(first) - 1
+    n_rows = -1 if has_header else 0
+    with open(vec_file, "rb") as f:
+        for _ in f:
+            n_rows += 1
+
+    tmp_npy = "{}.tmp{}.npy".format(os.path.splitext(npy_file)[0], os.getpid())
+    vectors = np.lib.format.open_memmap(tmp_npy, mode="w+", dtype=np.float32, shape=(n_rows, dim))
+    words, total, total_sq = [], 0.0, 0.0
+    lines = enumerate(_read_vec_lines(vec_file), start=1)
+    if has_header:
+        next(lines)
+
+    def flush(chunk_words, tails):
+        nonlocal total, total_sq
+        values = np.fromstring(" ".join(tails), dtype=np.float32, sep=" ").reshape(-1, dim)
+        vectors[len(words) : len(words) + len(values)] = values
+        words.extend(chunk_words)
+        values = values.astype(np.float64)
+        total += values.sum()
+        total_sq += np.square(values).sum()
+
+    chunk_words, tails = [], []
+    try:
+        for line_no, line in lines:
+            # Split from the right: some Glove tokens contain spaces
+            parts = line.rsplit(" ", dim)
+            if not parts[0]:
+                continue
+            if len(parts) != dim + 1:
+                raise ValueError(
+                    "Line {} of {} has {} values, expected {}".format(line_no, vec_file, len(parts) - 1, dim)
+                )
+            chunk_words.append(parts[0])
+            tails.append(parts[1] if dim == 1 else " ".join(parts[1:]))
+            if len(chunk_words) == chunk_size:
+                flush(chunk_words, tails)
+                chunk_words, tails = [], []
+        if chunk_words:
+            flush(chunk_words, tails)
+        vectors.flush()
+        if len(words) < n_rows:
+            np.save(npy_file, vectors[: len(words)])
+            del vectors
+            os.remove(tmp_npy)
+        else:
+            del vectors
+            os.replace(tmp_npy, npy_file)
+    finally:
+        if os.path.exists(tmp_npy):
+            os.remove(tmp_npy)
+
+    if not words:
+        raise ValueError("No vectors found in {}".format(vec_file))
+    n_values = len(words) * dim
+    mean = total / n_values
+    meta = {
+        "source": source,
+        "dim": dim,
+        "count": len(words),
+        "mean": mean,
+        "std": float(np.sqrt(max(total_sq / n_values - mean ** 2, 0.0))),
+    }
+    _atomic_write(vocab_file, lambda path: Path(path).write_text(
+        "".join(w + "\n" for w in words), encoding="utf8", newline=""))
+    # The metadata is written last, it marks the conversion as complete
+    _atomic_write(meta_file, lambda path: Path(path).write_text(json.dumps(meta, indent=2), encoding="utf8"))
+    logging.info("Conversion completed : {} vectors of dimension {}".format(len(words), dim))
+    return meta
+
+
+class CacheManager(object):
+    """
+    Class to inspect the size of the data cache folder and to remove parts of it
+    """
+    def __init__(self, cache_dir=None):
+        self.cache_dir = get_cache_folder(cache_dir=cache_dir)
+
+    def size(self, detailed=False):
+        """
+        Size of the cache, one row per top-level entry (dataset, vectors family,
+        preprocessed dataset) or per file when detailed is True.
+        :return: DataFrame with the entry, number of files and size in MB, largest first
+        """
+        rows = []
+        if self.cache_dir.exists():
+            for path in sorted(self.cache_dir.rglob("*")):
+                if not path.is_file():
+                    continue
+                rel = path.relative_to(self.cache_dir)
+                if detailed:
+                    entry = str(rel)
+                elif rel.parts[0] == PREPROCESSED_FOLDER and len(rel.parts) > 2:
+                    entry = str(Path(*rel.parts[:2]))
+                else:
+                    entry = rel.parts[0]
+                rows.append((entry, path.stat().st_size))
+
+        df = pd.DataFrame(rows, columns=["entry", "size"])
+        df = df.groupby("entry", as_index=False).agg(files=("size", "count"), size=("size", "sum"))
+        df["size_mb"] = (df["size"] / 1024 ** 2).round(1)
+        df = df.sort_values("size", ascending=False, ignore_index=True).drop(columns="size")
+        logging.info(
+            "Data cache {} : {:.1f} MB in {} files".format(self.cache_dir, df["size_mb"].sum(), df["files"].sum())
+        )
+        return df
+
+    def clear(self, *patterns, dry_run=False):
+        """
+        Remove files or folders of the cache matching the glob patterns, relative to the
+        cache folder or absolute inside it.
+        e.g. clear("preprocessed") / clear("YAHOO", "preprocessed/YAHOO") / clear("GLOVE/*.npy")
+        :param dry_run: only return the paths that would be removed
+        :return: list of the removed paths
+        """
+        if not patterns:
+            raise ValueError("At least one pattern is required, use '*' to clear the whole cache")
+        root = self.cache_dir.resolve()
+        matches = []
+        for pattern in patterns:
+            for match in glob.glob(str(root / pattern)):
+                match = Path(match).resolve()
+                if match == root or root not in match.parents:
+                    raise ValueError("{} is outside of the cache folder {}".format(match, root))
+                if match not in matches:
+                    matches.append(match)
+
+        for match in matches:
+            logging.info("{}Removing {}".format("[dry run] " if dry_run else "", match))
+            if dry_run:
+                continue
+            if match.is_dir():
+                shutil.rmtree(match)
+            elif match.exists():
+                match.unlink()
+        return [str(m) for m in matches]

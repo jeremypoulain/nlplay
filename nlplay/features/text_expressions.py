@@ -1,5 +1,4 @@
 import re
-import string
 
 double_quotes_chars = ["«", "‹", "»", "›", "„", "“", "‟", "”", "❝", "❞", "❮", "❯", "〝", "〞", "〟", "＂"]
 
@@ -31,7 +30,7 @@ last latter latterly least less
 just
 made make many may me meanwhile might mine more moreover most mostly move much
 must my myself
-name namely neither never nevertheless next nine no nobody none noone 
+name namely neither never nevertheless next nine no nobody none noone
 nothing now nowhere
 of off often on once one only onto or other others otherwise our ours ourselves
 out over own

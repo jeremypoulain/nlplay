@@ -5,8 +5,8 @@ datasets:
       url: 1yTRNOTxsyrICxDexLxAUSivpApr2OSYC
       type_url: gdrive
       size: 8947117
-      text_col: 1
-      lbl_col: 0
+      text_col: 0
+      lbl_col: 1
       header: 0
       train_file: 20_newsgroup_train.csv
       test_file: 20_newsgroup_test.csv
@@ -175,6 +175,7 @@ pretrained_vectors:
       url: https://dl.fbaipublicfiles.com/fasttext/vectors-english/wiki-news-300d-1M.vec.zip
       type_url: std
       wv_file: wiki-news-300d-1M.vec
+      cache_subdir: wiki-news
       dim: 300
       size: -1
     FASTTEXT_ENWIKI_SUB_300:
@@ -182,53 +183,75 @@ pretrained_vectors:
       url: https://dl.fbaipublicfiles.com/fasttext/vectors-english/wiki-news-300d-1M-subword.vec.zip
       type_url: std
       wv_file: wiki-news-300d-1M.vec
+      cache_subdir: wiki-news-subword
       dim: 300
       size: -1
+    FASTTEXT_SIMPLEWIKI_300:
+      mdl_familly: FASTTEXT
+      url: https://dl.fbaipublicfiles.com/fasttext/vectors-wiki/wiki.simple.vec
+      type_url: std
+      wv_file: wiki.simple.vec
+      dim: 300
+      size: 293187541
+    FASTTEXT_SCOTSWIKI_300:
+      mdl_familly: FASTTEXT
+      url: https://dl.fbaipublicfiles.com/fasttext/vectors-wiki/wiki.sco.vec
+      type_url: std
+      wv_file: wiki.sco.vec
+      dim: 300
+      size: 165731307
+    FASTTEXT_OLDENGLISHWIKI_300:
+      mdl_familly: FASTTEXT
+      url: https://dl.fbaipublicfiles.com/fasttext/vectors-wiki/wiki.ang.vec
+      type_url: std
+      wv_file: wiki.ang.vec
+      dim: 300
+      size: 34022436
     FASTTEXT_ENCC_300:
       mdl_familly: FASTTEXT
       url: https://dl.fbaipublicfiles.com/fasttext/vectors-english/crawl-300d-2M.vec.zip
       type_url: std
-      wv_file: xx
+      wv_file: crawl-300d-2M.vec
       dim: 300
       size: -1
     FASTTEXT_ENCC_SUB_300:
       mdl_familly: FASTTEXT
       url: https://dl.fbaipublicfiles.com/fasttext/vectors-english/crawl-300d-2M-subword.zip
       type_url: std
-      wv_file: xx
+      wv_file: crawl-300d-2M-subword.vec
       dim: 300
       size: -1
     GLOVE_EN6B_50:
       mdl_familly: GLOVE
-      url: http://nlp.stanford.edu/data/glove.6B.zip
+      url: https://huggingface.co/stanfordnlp/glove/resolve/main/glove.6B.zip
       type_url: std
       wv_file: glove.6B.50d.txt
       dim: 50
       size: -1
     GLOVE_EN6B_100:
       mdl_familly: GLOVE
-      url: http://nlp.stanford.edu/data/glove.6B.zip
+      url: https://huggingface.co/stanfordnlp/glove/resolve/main/glove.6B.zip
       type_url: std
       wv_file: glove.6B.100d.txt
       dim: 100
       size: -1
     GLOVE_EN6B_200:
       mdl_familly: GLOVE
-      url: http://nlp.stanford.edu/data/glove.6B.zip
+      url: https://huggingface.co/stanfordnlp/glove/resolve/main/glove.6B.zip
       type_url: std
       wv_file: glove.6B.200d.txt
       dim: 200
       size: -1
     GLOVE_EN6B_300:
       mdl_familly: GLOVE
-      url: http://nlp.stanford.edu/data/glove.6B.zip
+      url: https://huggingface.co/stanfordnlp/glove/resolve/main/glove.6B.zip
       type_url: std
       wv_file: glove.6B.300d.txt
       dim: 300
       size: -1
     GLOVE_EN840B_300:
       mdl_familly: GLOVE
-      url: http://nlp.stanford.edu/data/glove.840B.300d.zip
+      url: https://huggingface.co/stanfordnlp/glove/resolve/main/glove.840B.300d.zip
       type_url: std
       wv_file: glove.840B.300d.txt
       dim: 300
