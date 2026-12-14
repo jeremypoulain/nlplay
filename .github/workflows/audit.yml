@@ -35,5 +35,5 @@ jobs:
         # version (2.x.y+cpu) that pip-audit cannot look up, so the suffix is stripped to audit the public
         # release. nlplay itself is installed from the checkout and left out.
         run: |
-          python -m pip freeze --exclude-editable | grep -viE '^nlplay( |=|@)' | sed -E 's/\+[^ ;]+//' > audit-requirements.txt
+          python -m pip freeze --exclude-editable | grep -viE '^nlplay([-_]ml)?( |=|@)' | sed -E 's/\+[^ ;]+//' > audit-requirements.txt
           python -m pip_audit -r audit-requirements.txt --no-deps --disable-pip --strict --progress-spinner off --desc on
