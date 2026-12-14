@@ -78,13 +78,15 @@ First public release on PyPI.
 - Preprocessed-csv cache keys include a factory-made cleaner's bound configuration (closure
   values, defaults, `functools.partial` arguments or callable state); a configuration that cannot
   be identified stably is cleaned afresh instead of reusing another configuration's cached file.
+  A function captured by the cleaner is identified by its qualified name, plus its code for a
+  lambda or nested function, not by the values that function itself captures.
   A failed rebuild, `force_rebuild=True` included, keeps the last successful cleaned csv and its
   metadata until the replacement is fully written; superseded copies are removed only afterwards.
 - `DSManager.clear_cache` and `WordVectorsManager.clear_cache` now work with relative
   `cache_dir` values, which previously looked under a doubled path and removed nothing.
 - Cross-validation, benchmark and tuning runs write checkpoints under a run id unique to each
-  call, so concurrent or repeated runs sharing an output folder cannot overwrite or delete each
-  other's checkpoints.
+  call (each trial for tuning), so concurrent or repeated runs sharing an output folder, or studies
+  sharing one objective, cannot overwrite or delete each other's checkpoints.
 - The benchmark harness measures peak VRAM on the device the trainer actually trains on (`None`
   for CPU runs), and `time_to_target` honours lower-is-better monitors such as `log_loss`.
 - Dataset refreshes remove generations older than the previous one once they are an hour old, so repeated

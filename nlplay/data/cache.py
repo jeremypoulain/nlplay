@@ -735,6 +735,10 @@ def _stable_config_repr(value, _seen=None, _depth=0):
         return repr(value)
     if inspect.ismodule(value):
         return f"<module {value.__name__}>"
+    if inspect.isfunction(value) and "<" in value.__qualname__:
+        # A lambda or nested function: its name is not unique (two factory calls can capture different
+        # lambdas of the same name), so its code identifies it too
+        return f"<function {value.__module__}.{value.__qualname__} {_code_fingerprint(value.__code__)}>"
     if inspect.isfunction(value) or inspect.ismethod(value):
         return f"<function {value.__module__}.{value.__qualname__}>"
     if inspect.isclass(value):

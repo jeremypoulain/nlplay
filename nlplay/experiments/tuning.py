@@ -94,10 +94,10 @@ def make_objective(
     study_direction(monitor)
     if "test_ds" in trainer_kwargs:
         raise ValueError("The search uses the validation split only, evaluate the test split after it")
-    # Unique to this objective: trial numbers alone collide between concurrent studies.
-    run_id = uuid4().hex
-
     def objective(trial) -> float:
+        # Unique to each call: trial numbers alone collide between concurrent studies, including studies
+        # that share this objective
+        run_id = uuid4().hex
         set_seed(seed)
         model, optimizer, *scheduler = build(trial)
         trainer = PytorchModelTrainer(
