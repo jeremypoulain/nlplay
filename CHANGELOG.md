@@ -96,6 +96,24 @@ First public release on PyPI.
   calibration, which now validates its targets without allocating a square identity; float64 scores keep their
   precision when selecting a class, metric probabilities are reordered to the sorted label order sklearn
   expects, each run gets a unique plot identifier, and benchmark CUDA peaks follow the requested device.
+- LinearSVM/LinearSGD: restoring different weights after an averaged evaluation no longer resurrects the old
+  average on the next evaluation, gradient accumulation counts every sample of the window and keeps the
+  summed loss, and the LR finder rejects the `optimal` schedule (which ignores the tested rates).
+- Several PyTorch classifiers now use the padding row `nn.Embedding` actually resolves (negative
+  `padding_idx`) and exclude interior padding before their convolutions (LEAM, QRNN, MLP; `CrossEncoder`
+  resolves padding against its vocabulary so the separator stays a real token), EXAM checkpoints keep a
+  cleaner identity for callables without a qualified name and zero-length sequences keep no tokens, and
+  zero-width batches score through FastText and the masked reductions instead of raising.
+- HashedFastText: `fasttext_optimizer` no longer substitutes `lr` for an explicit `sparse_lr=0`, applies
+  weight decay to dense parameters only next to sparse SGD, and rejects `SparseAdam` for models with dense
+  parameters; native fastText conversion goes through the lazy `nlplay[fasttext]` loader and only accepts
+  native softmax or hierarchical-softmax models, rejecting conflicting keywords.
+- Legacy QRNN checkpoints (one convolution per gate, `num_layers` counting one unbuilt layer) load with
+  `num_layers=old_num_layers - 1` (see the `QRNN` docstring), ModernEncoder local blocks require a window
+  radius and its `dropout` is documented as residual-branch dropout only (none on the pooled vector),
+  `MLP` generates activation/dropout defaults for a lone `fc_hidden_sizes` override, minGRU promotes
+  half-precision coefficients before multiplying its gates, the log scan keeps a signed initial state,
+  and object training labels are only converted to a portable dtype when every class value is preserved.
 
 ### Coming from the GitHub code
 

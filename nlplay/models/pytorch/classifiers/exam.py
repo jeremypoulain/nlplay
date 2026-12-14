@@ -117,6 +117,23 @@ class EXAM(nn.Module):
         return self.dense2(self.activation(self.dense1(padded))).squeeze(-1) + padded.sum(dim=2)
 
 
+def _cleaner_identity(cleaner):
+    """Checkpoint identity of a text cleaner: None when absent, its qualified name when it has one,
+    and an explicit description for callables without one (e.g. functools.partial), so a present
+    cleaner is never recorded as an absent one."""
+    if cleaner is None:
+        return None
+    qualname = getattr(cleaner, "__qualname__", None)
+    if isinstance(qualname, str) and qualname:
+        return qualname
+    func = getattr(cleaner, "func", None)
+    if func is not None and hasattr(cleaner, "args"):
+        # functools.partial: identify it by its wrapped callable and arguments
+        name = getattr(func, "__qualname__", type(func).__name__)
+        return f"partial:{name}:{getattr(cleaner, 'args', ())!r}:{getattr(cleaner, 'keywords', None)!r}"
+    return f"<unidentifiable callable: {type(cleaner).__qualname__}>"
+
+
 def save_exam_checkpoint(path, model, vectorizer, *, ds_max_seq=None, raw_preprocess_func=None):
     """Save EXAM weights, model settings and the fitted token IDs in one checkpoint."""
     model_config = {
@@ -142,8 +159,8 @@ def save_exam_checkpoint(path, model, vectorizer, *, ds_max_seq=None, raw_prepro
                 key: getattr(vectorizer, key) for key in ("ngram_range", "stop_words", "use_unk_tok")
             },
             "ds_max_seq": model.max_sent_len if ds_max_seq is None else ds_max_seq,
-            "preprocess_func": getattr(vectorizer.preprocess_func, "__qualname__", None),
-            "raw_preprocess_func": getattr(raw_preprocess_func, "__qualname__", None),
+            "preprocess_func": _cleaner_identity(vectorizer.preprocess_func),
+            "raw_preprocess_func": _cleaner_identity(raw_preprocess_func),
         },
     )
     with TemporaryDirectory(dir=path.parent) as directory:
@@ -173,7 +190,9 @@ class EXAMTextPredictor:
             width = max(1, min(width, max(map(len, sequences), default=0)))
         encoded = torch.full((len(sequences), width), self.vectorizer.padding_index, dtype=torch.long)
         for row, sequence in enumerate(sequences):
-            ids = torch.as_tensor(sequence[-self.seq_len:], dtype=torch.long)
+            # seq_len 0 keeps no tokens (sequence[-0:] would keep every token)
+            tail = sequence[-self.seq_len:] if self.seq_len > 0 else []
+            ids = torch.as_tensor(tail, dtype=torch.long)
             encoded[row, :len(ids)] = ids
         return encoded
 
@@ -193,7 +212,7 @@ def load_exam_checkpoint(path, *, preprocess_func=None, raw_preprocess_func=None
     if settings is None:
         raise ValueError("This checkpoint has no EXAM vocabulary for raw text inference")
     for option, cleaner in (("preprocess_func", preprocess_func), ("raw_preprocess_func", raw_preprocess_func)):
-        if settings[option] != getattr(cleaner, "__qualname__", None):
+        if settings[option] != _cleaner_identity(cleaner):
             raise ValueError(f"{option} must match the saved cleaner ({settings[option]!r})")
 
     vectorizer = DataVectorizer(preprocessing_function=preprocess_func, **settings["vectorizer_config"])

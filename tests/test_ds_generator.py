@@ -1,3 +1,5 @@
+import functools
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -153,6 +155,41 @@ def test_exam_reload_applies_the_cleaner_used_for_cached_text(tmp_path):
     encoded = torch.as_tensor(ds.X_test, dtype=torch.long)
     torch.testing.assert_close(predictor.encode(texts), encoded)
     torch.testing.assert_close(predictor.predict_scores(texts), model(encoded))
+
+
+def test_exam_predictor_with_zero_seq_len_keeps_no_tokens(tmp_path):
+    ds, _, _, _ = _headerless_ds(tmp_path)
+    model = _tiny_exam(ds).eval()
+    predictor = EXAMTextPredictor(model, ds.vectorizer, seq_len=0)
+    encoded = predictor.encode(["good movie"])
+    assert encoded.shape == (1, 0)
+    # Raw text with known tokens must not overflow the one-slot dynamic batch either
+    assert predictor.predict_scores(["good movie"]).shape == (1, ds.num_classes)
+
+
+def _strip_metadata(text, marker):
+    return text.split(marker, 1)[-1]
+
+
+def test_exam_checkpoint_distinguishes_a_partial_cleaner_from_an_absent_one(tmp_path):
+    ds, _, _, test_rows = _headerless_ds(tmp_path)
+    model = _tiny_exam(ds).eval()
+    checkpoint_path = tmp_path / "checkpoint_EXAM.pt"
+    cleaner = functools.partial(_strip_metadata, marker=" | ")
+    save_exam_checkpoint(checkpoint_path, model, ds.vectorizer, raw_preprocess_func=cleaner)
+
+    # Loading without the cleaner (or with a different one) must fail, as for a named cleaner
+    with pytest.raises(ValueError, match="raw_preprocess_func"):
+        load_exam_checkpoint(checkpoint_path)
+    with pytest.raises(ValueError, match="raw_preprocess_func"):
+        load_exam_checkpoint(
+            checkpoint_path,
+            raw_preprocess_func=functools.partial(_strip_metadata, marker=" >> "),
+        )
+    predictor = load_exam_checkpoint(checkpoint_path, raw_preprocess_func=cleaner)
+    texts = [f"metadata | {text}" for _, text in test_rows]
+    encoded = torch.as_tensor(ds.X_test, dtype=torch.long)
+    torch.testing.assert_close(predictor.encode(texts), encoded)
 
 
 def test_exam_dynamic_batches_keep_logits_and_only_embed_batch_width(tmp_path):

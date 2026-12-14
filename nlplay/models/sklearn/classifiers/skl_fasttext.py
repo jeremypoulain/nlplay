@@ -38,6 +38,20 @@ def _fasttext():
     return fasttext
 
 
+def _fasttext_pybind():
+    # The pybind submodule of the same optional fastText install, through the same lazy boundary so
+    # a missing install names the nlplay[fasttext] extra here too (see HashedFastText.from_fasttext)
+    _fasttext()
+    try:
+        import fasttext_pybind
+    except ImportError as error:
+        raise ImportError(
+            'FastText conversion requires fasttext: pip install "nlplay[fasttext]" '
+            "(its source build may need the CXXFLAGS workaround, see https://github.com/jeremypoulain/nlplay/blob/master/docs/fasttext.md)"
+        ) from error
+    return fasttext_pybind
+
+
 class FastTextClassifier(ClassifierMixin, BaseEstimator):
     def __init__(
         self,

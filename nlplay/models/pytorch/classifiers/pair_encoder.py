@@ -11,6 +11,18 @@ class CrossEncoder(ModernEncoderClassifier):
     """Jointly encode premise, separator, and hypothesis in one sequence."""
 
     def __init__(self, num_classes, vocabulary_size, embedding_size, *, pretrained_vec=None, **encoder_kwargs):
+        # Resolve the padding id against the tokenizer vocabulary before reserving the separator row:
+        # a negative id must name a padding row of the original vocabulary, not the separator
+        # (vocabulary_size), which stays a real token.
+        padding_idx = encoder_kwargs.get("padding_idx", 0)
+        if padding_idx is not None:
+            resolved = padding_idx if padding_idx >= 0 else vocabulary_size + padding_idx
+            if not 0 <= resolved < vocabulary_size:
+                raise ValueError(
+                    f"padding_idx must name a token of the vocabulary of size {vocabulary_size} "
+                    f"(or None), got {padding_idx}; id {vocabulary_size} is the separator"
+                )
+            encoder_kwargs["padding_idx"] = resolved
         # Reserve one id after the tokenizer vocabulary, including its padding id.
         super().__init__(num_classes, vocabulary_size + 1, embedding_size, **encoder_kwargs)
         self.separator_idx = vocabulary_size

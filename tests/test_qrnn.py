@@ -103,6 +103,60 @@ def test_classifier_ignores_padding_on_either_side(pooling, scan, dense):
         torch.testing.assert_close(model(torch.cat([pad, x], 1)), expected)
 
 
+def test_loads_a_full_legacy_dense_checkpoint_with_the_old_depth():
+    # Legacy QRNN(num_layers=3) built 2 layers (its loop ran num_layers - 1 times) with one
+    # convolution per gate and a dense head: reconstruct with num_layers=old - 1 and load strictly
+    torch.manual_seed(0)
+    reference = QRNN(3, 30, 8, hidden_size=5, num_layers=2, pooling="fo", kernel_size=3, dense=True).eval()
+    legacy = {}
+    for layer in (0, 1):
+        for name in ("weight", "bias"):
+            fused = reference.state_dict()[f"qrnn_layers.{layer}.conv.{name}"]
+            for gate, chunk in zip("zfo", fused.chunk(3)):
+                legacy[f"qrnn_layers.{layer}.conv_{gate}.{name}"] = chunk.clone()
+            # Old layers always had the fourth (unused here) convolution too
+            legacy[f"qrnn_layers.{layer}.conv_i.{name}"] = torch.randn_like(fused[:5])
+    for key, value in reference.state_dict().items():
+        legacy.setdefault(key, value.clone())
+    assert legacy["linear.weight"].shape == (3, 8 + 2 * 5)
+
+    restored = QRNN(3, 30, 8, hidden_size=5, num_layers=3 - 1, pooling="fo", kernel_size=3, dense=True).eval()
+    restored.load_state_dict(legacy)
+    x = torch.randint(1, 30, (2, 7))
+    with torch.no_grad():
+        torch.testing.assert_close(restored(x), reference(x))
+    # The old constructor depth fails loudly rather than loading a different architecture
+    with pytest.raises(RuntimeError):
+        QRNN(3, 30, 8, hidden_size=5, num_layers=3, pooling="fo", kernel_size=3, dense=True).load_state_dict(legacy)
+
+
+@pytest.mark.parametrize("pooling", ["f", "fo", "ifo"])
+@pytest.mark.parametrize("dense", [True, False])
+def test_classifier_ignores_interior_padding(pooling, dense):
+    # [A, PAD, B] must score like [A, B]: the convolution at B sees A, not padding
+    torch.manual_seed(0)
+    model = QRNN(3, 50, 16, hidden_size=8, num_layers=2, pooling=pooling, dense=dense,
+                 kernel_size=2).eval()
+    with torch.no_grad():
+        torch.testing.assert_close(model(torch.tensor([[2, 0, 3]])), model(torch.tensor([[2, 3, 0]])))
+
+
+def test_layer_excludes_interior_padding_and_keeps_alignment():
+    torch.manual_seed(0)
+    layer = QRNNLayer(6, 5, kernel_size=2, pooling="fo").eval()
+    x = torch.randn(1, 6, 3)
+    mask = torch.tensor([[True, False, True]])
+    compact_mask = torch.tensor([[True, True, False]])
+    with torch.no_grad():
+        h, _ = layer(x, mask)
+        compact_h, _ = layer(
+            torch.cat([x[:, :, :1], x[:, :, 2:], x[:, :, 1:2]], dim=2), compact_mask
+        )
+    # Real positions hold the compacted states at their original places
+    torch.testing.assert_close(h[:, :, 0], compact_h[:, :, 0])
+    torch.testing.assert_close(h[:, :, 2], compact_h[:, :, 1])
+
+
 def test_scan_methods_train_the_same():
     torch.manual_seed(0)
     x = torch.randint(0, 50, (4, 12))

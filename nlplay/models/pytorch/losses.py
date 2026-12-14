@@ -75,9 +75,12 @@ class FocalLoss(nn.Module):
         target = target.reshape(-1).long()
 
         logpt = F.log_softmax(input, dim=1).gather(1, target.unsqueeze(1)).squeeze(1)
-        # The focal factor must stay in the graph, detaching it gives a plain weighted CE gradient
+        # The focal factor must stay in the graph, detaching it gives a plain weighted CE gradient.
+        # Clamp the base away from 0: for a fractional gamma its derivative at a saturated pt == 1 is
+        # infinite, which gave NaN gradients even though logpt (the upstream factor) is 0 there
         pt = logpt.exp()
-        loss = -((1.0 - pt) ** self.gamma) * logpt
+        base = (1.0 - pt).clamp(min=torch.finfo(pt.dtype).tiny)
+        loss = -(base ** self.gamma) * logpt
         if self.weight is not None:
             weights = self.weight.to(loss)[target]
             loss = loss * weights

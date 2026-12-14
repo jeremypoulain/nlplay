@@ -24,6 +24,7 @@ from nlplay.models.pytorch.optimizer.combined import CombinedOptimizer, Combined
 from nlplay.models.pytorch.optimizer.prodigy import Prodigy
 from nlplay.models.pytorch.optimizer.schedulefree import AdamWScheduleFree, SGDScheduleFree
 from nlplay.models.pytorch.optimizer.schedules import linear_decay
+from nlplay.models.sklearn.classifiers.skl_fasttext import _fasttext_pybind
 
 
 class HashedFastText(nn.Module):
@@ -91,6 +92,10 @@ class HashedFastText(nn.Module):
         :param offsets: start of each text in x when x is flat.
         :returns: averaged feature embeddings of shape (batch, embedding_size), after dropout.
         """
+        if offsets is None and x.dim() == 2 and x.size(1) == 0:
+            # A zero-width batch cannot go through EmbeddingBag, treat it as one padded column
+            padded = torch.full((x.size(0), 1), self.padding_idx, dtype=x.dtype, device=x.device)
+            return self.dropout(self.embedding(padded))
         return self.dropout(self.embedding(x, offsets))
 
     def forward(self, x: torch.Tensor, offsets: torch.Tensor | None = None) -> torch.Tensor:
@@ -145,14 +150,36 @@ class HashedFastText(nn.Module):
         :returns: a model producing the same predictions as the native model for the same feature ids,
             classes in the native_model.labels order.
         """
-        import fasttext_pybind
-
+        loss_name = _fasttext_pybind().loss_name
         input_matrix = torch.as_tensor(np.asarray(native_model.get_input_matrix()), dtype=torch.float32)
         output_matrix = torch.as_tensor(np.asarray(native_model.get_output_matrix()), dtype=torch.float32)
         num_classes = len(native_model.labels)
-        is_hs = native_model.f.getArgs().loss == fasttext_pybind.loss_name.hs
+        native_loss = native_model.f.getArgs().loss
+        if native_loss == loss_name.hs:
+            is_hs, expected_loss = True, "hs"
+        elif native_loss == loss_name.softmax:
+            is_hs, expected_loss = False, "softmax"
+        else:
+            # e.g. ova scores are independent sigmoids, a softmax head would not preserve them
+            raise ValueError(
+                f"only native softmax and hs fastText models can be converted, got loss {native_loss!r}"
+            )
+        if "loss" in kwargs and kwargs["loss"] != expected_loss:
+            raise ValueError(
+                f"the native model uses loss={expected_loss!r}, got conflicting loss={kwargs['loss']!r}"
+            )
         if is_hs:
-            kwargs.update(loss="hs", class_counts=native_model.get_labels(include_freq=True)[1])
+            class_counts = native_model.get_labels(include_freq=True)[1]
+            if kwargs.get("class_counts") is not None and list(kwargs["class_counts"]) != list(class_counts):
+                raise ValueError(
+                    f"class_counts must match the native label counts {list(class_counts)}, "
+                    f"got {list(kwargs['class_counts'])}"
+                )
+            kwargs.update(loss="hs", class_counts=class_counts)
+        elif kwargs.get("class_counts") is not None:
+            raise ValueError("class_counts only applies to an hs model, the native model is softmax")
+        else:
+            kwargs.update(loss="softmax")
         model = cls(input_matrix.size(0), num_classes, input_matrix.size(1), fasttext_init=False, **kwargs)
         with torch.no_grad():
             model.embedding.weight[:-1].copy_(input_matrix)
@@ -235,10 +262,26 @@ def fasttext_optimizer(
     sparse_ids = {id(p) for p in sparse_params}
     dense_params = [p for p in model.parameters() if p.requires_grad and id(p) not in sparse_ids]
 
-    if not sparse_params or issubclass(optimizer_cls, sparse_ok_cls):
-        optimizers = [optimizer_cls(sparse_params + dense_params, lr=lr, **optimizer_kwargs)]
+    if sparse_params and dense_params and issubclass(optimizer_cls, torch.optim.SparseAdam):
+        raise ValueError(
+            "SparseAdam only supports sparse gradients, it cannot train the dense parameters of this "
+            "model; use it only for a model whose trainable parameters are all sparse, or another optimizer"
+        )
+    if not sparse_params:
+        optimizers = [optimizer_cls(dense_params, lr=lr, **optimizer_kwargs)]
+    elif issubclass(optimizer_cls, sparse_ok_cls):
+        # Weight decay is dense only: decay would also try to add the dense decay term to sparse rows
+        group_kwargs = dict(optimizer_kwargs)
+        dense_weight_decay = group_kwargs.pop("weight_decay", None)
+        groups = [{"params": sparse_params, "weight_decay": 0.0}]
+        if dense_params:
+            dense_group = {"params": dense_params}
+            if dense_weight_decay is not None:
+                dense_group["weight_decay"] = dense_weight_decay
+            groups.append(dense_group)
+        optimizers = [optimizer_cls(groups, lr=lr, **group_kwargs)]
     else:
-        optimizers = [torch.optim.SparseAdam(sparse_params, lr=sparse_lr or lr)]
+        optimizers = [torch.optim.SparseAdam(sparse_params, lr=lr if sparse_lr is None else sparse_lr)]
         if dense_params:
             optimizers.append(optimizer_cls(dense_params, lr=lr, **optimizer_kwargs))
     decayed = [opt for opt in optimizers if not isinstance(opt, schedule_free_cls)]

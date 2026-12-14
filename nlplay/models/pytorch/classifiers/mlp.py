@@ -19,9 +19,9 @@ class MLP(nn.Module):
         vocabulary_size: int,
         embedding_size: int = 300,
         embedding_mode: str = "avg",
-        fc_hidden_sizes: Sequence[int] = (256, 128, 64),
-        fc_activation_functions: Sequence[str] = ("relu", "relu", "relu"),
-        fc_dropouts: Sequence[float | None] = (0.2, None, None),
+        fc_hidden_sizes: Sequence[int] | None = None,
+        fc_activation_functions: Sequence[str] | None = None,
+        fc_dropouts: Sequence[float | None] | None = None,
         padding_idx: int = 0,
         pretrained_vec=None,
         update_embedding: bool = True,
@@ -32,9 +32,10 @@ class MLP(nn.Module):
         :param vocabulary_size: number of items in the vocabulary.
         :param embedding_size: size of the embeddings.
         :param embedding_mode: "avg", "max" or "concat" (avg and max pooling concatenated).
-        :param fc_hidden_sizes: size of each hidden layer.
-        :param fc_activation_functions: activation of each hidden layer.
-        :param fc_dropouts: dropout rate after each hidden layer, None or 0 for no dropout.
+        :param fc_hidden_sizes: size of each hidden layer, (256, 128, 64) when omitted.
+        :param fc_activation_functions: activation of each hidden layer, ReLU for each layer when omitted.
+        :param fc_dropouts: dropout rate after each hidden layer, None or 0 for no dropout; when omitted,
+            0.2 after the first hidden layer and none after the others.
         :param padding_idx: padding token id, its embedding is kept at zero.
         :param pretrained_vec: optional numpy matrix of shape (vocabulary_size, embedding_size).
         :param update_embedding: train (True) or freeze (False) the embedding layer.
@@ -43,6 +44,13 @@ class MLP(nn.Module):
 
         if embedding_mode not in ("avg", "max", "concat"):
             raise ValueError(f"Unknown embedding_mode: {embedding_mode}")
+        # Generate the omitted arguments for the requested depth, explicitly supplied ones must match it
+        if fc_hidden_sizes is None:
+            fc_hidden_sizes = (256, 128, 64)
+        if fc_activation_functions is None:
+            fc_activation_functions = ("relu",) * len(fc_hidden_sizes)
+        if fc_dropouts is None:
+            fc_dropouts = (0.2,) + (None,) * (len(fc_hidden_sizes) - 1) if fc_hidden_sizes else ()
         if not len(fc_hidden_sizes) == len(fc_activation_functions) == len(fc_dropouts):
             raise ValueError("fc_hidden_sizes, fc_activation_functions and fc_dropouts must have the same length")
 
@@ -87,7 +95,7 @@ class MLP(nn.Module):
 
     def forward(self, x):
         x_embedding = self.embedding(x)
-        mask = padding_mask(x, self.padding_idx)
+        mask = padding_mask(x, self.embedding.padding_idx)
 
         # Pooling over the embedding, padding positions excluded
         if self.embedding_mode == "avg":

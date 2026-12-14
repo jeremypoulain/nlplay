@@ -11,7 +11,9 @@ from torch import nn
 from torch.utils.data import Subset, TensorDataset
 
 import nlplay.models.pytorch.trainer as trainer_module
+from nlplay.models.pytorch.classifiers.linear_svm import LinearSGD, LinearSVM
 from nlplay.models.pytorch.dataset import SparseCSRDataset
+from nlplay.models.pytorch.losses import OneVsRestLoss
 from nlplay.models.pytorch.metrics import predict_logits
 from nlplay.models.pytorch.sequence_dataset import SequenceDataset
 from nlplay.models.pytorch.trainer import PytorchModelTrainer
@@ -377,6 +379,31 @@ def test_gradient_accumulation_matches_a_larger_batch(tmp_path):
     large = _train_linear(tmp_path / "b", batch_size=16, accumulation_steps=1, epochs=2)
     for name, value in large.model.state_dict().items():
         torch.testing.assert_close(accumulated.model.state_dict()[name], value)
+
+
+def _train_linear_sgd(tmp_path, batch_size, accumulation_steps, epochs=2):
+    train_ds, _ = _datasets()
+    torch.manual_seed(0)
+    model = LinearSVM(4, 2)
+    optimizer = LinearSGD(model, alpha=1e-3, learning_rate="constant", eta0=0.05)
+    trainer = PytorchModelTrainer(
+        model, OneVsRestLoss("hinge", reduction="sum"), optimizer,
+        train_ds=train_ds, batch_size=batch_size, epochs=epochs,
+        gradient_accumulation_steps=accumulation_steps,
+        model_output_folder=str(tmp_path / "models"),
+    )
+    trainer.train_evaluate(check_dl=False)
+    return trainer
+
+
+def test_linear_sgd_accumulation_matches_a_larger_batch(tmp_path):
+    # LinearSGD steps on the summed loss: 2 accumulated batches of 8 (sample count 16 per step)
+    # are one batch of 16, the loss is not averaged over the accumulated batches
+    accumulated = _train_linear_sgd(tmp_path / "a", batch_size=8, accumulation_steps=2)
+    large = _train_linear_sgd(tmp_path / "b", batch_size=16, accumulation_steps=1)
+    for name, value in large.model.state_dict().items():
+        torch.testing.assert_close(accumulated.model.state_dict()[name], value)
+    assert accumulated.optimizer.state[accumulated.model.weight]["t"] == 129.0
 
 
 def test_gradient_accumulation_steps_the_scheduler_per_optimizer_step(tmp_path):
