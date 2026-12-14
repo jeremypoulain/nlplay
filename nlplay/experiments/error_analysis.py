@@ -740,12 +740,11 @@ def explore(table: pd.DataFrame, *, path=None, text: str = "text", vector: str =
     """
     Explore a prediction table interactively with Embedding Atlas (optional dependency, ``nlplay[explore]``).
 
-    The table is written to parquet (every column stays available for coloring and filtering: correct, pred,
-    label, confidence, margin, truncated, n_tokens, unknown_rate, fold, label_quality, ...), then the viewer
-    is launched on it with the precomputed ``vector`` embeddings, or the notebook widget is returned.
+    Every column stays available for coloring and filtering. The server viewer reads the table from
+    Parquet, and the notebook widget reads it from memory.
 
     :param table: a prediction table with an embedding column (see prediction_table).
-    :param path: parquet file to write, a temporary file by default (its path is returned in server mode).
+    :param path: Parquet file to write. Server mode creates a temporary file by default.
     :param text: column holding the text to display.
     :param vector: column holding one embedding vector per row. Required: without embeddings this function
         refuses rather than letting Embedding Atlas embed the texts itself with a downloaded model.
@@ -780,6 +779,9 @@ def explore(table: pd.DataFrame, *, path=None, text: str = "text", vector: str =
             ]
         except (TypeError, ValueError):
             pass  # not a per-row probability column after all, parquet will report it if it cannot store it
+
+    if widget and path is None:
+        return _make_widget(frame, text=text, vector=vector, options=options)
 
     if path is None:
         with tempfile.NamedTemporaryFile(

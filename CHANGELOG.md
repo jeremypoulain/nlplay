@@ -40,11 +40,21 @@ First public release on PyPI.
 - Vocabulary ids are deterministic: `DataVectorizer` (used by `DSGenerator`) numbers its
   vocabulary in sorted order, the same in every process.
 
+### Fixed
+
+- CUDA loaders skip pinning sparse CSR batches on PyTorch 2.4.
+- Dataset refreshes publish all partitions together. Unversioned 20 Newsgroups caches are rebuilt using the original label-first column order.
+- Calibration updates the checkpoint from the current run and replaces any previous calibration state.
+- Embedding Atlas notebook widgets only write a Parquet file when an output path is supplied.
+
 ### Coming from the GitHub code
 
 nlplay was used from its GitHub repository before this first release. Code written
 against it needs these updates:
 
+- Remove `apply_sm` from calls to `AttentiveConvNet`, `CharCNN_Zhang`, `CustomRNN`, `DAN2L`, `DAN3L`, and `DPCNN`.
+  These classifiers return raw logits. Pass them directly to `torch.nn.CrossEntropyLoss`, or apply
+  `torch.log_softmax(logits, dim=-1)` before `torch.nn.NLLLoss` or when callers need log probabilities.
 - `NBSVMDatasetGenerator` returned its Naive Bayes ratios before the datasets: read them
   from its `r` attribute.
 - `keras_preprocessing` is replaced by an internal tokenizer with the same semantics and

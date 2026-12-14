@@ -166,8 +166,41 @@ def test_hf_download_writes_the_zhang_layout(tmp_path, monkeypatch):
     assert val_csv is None
     assert pd.read_csv(train_csv, header=None).values.tolist() == [[2, "Wall St. news"], [1, "Goal!"]]
     assert pd.read_csv(test_csv, header=None).values.tolist() == [[3, "Rover"]]
-    assert (tmp_path / "AG_NEWS" / "classes.txt").read_text().split() == ["World", "Sports", "Business", "Sci/Tech"]
+    assert (Path(train_csv).parent / "classes.txt").read_text().split() == ["World", "Sports", "Business", "Sci/Tech"]
     assert not list((tmp_path / "AG_NEWS").glob("tmp*"))
+
+
+def test_dataset_refresh_keeps_the_previous_generation_until_publish(tmp_path, monkeypatch):
+    manager = DSManager(DS.TWENTY_NEWS.value, cache_dir=tmp_path)
+    info = manager._get_ds_info()
+    for key in ("train", "test"):
+        _write_csv(Path(info[f"{key}_file_path"]), [["stale", 0]], header=["text", "target"])
+
+    def build(info, staging):
+        for key in ("train", "test"):
+            _write_csv(staging / info[f"{key}_file_name"], [[0, key]], header=["target", "text"])
+
+    monkeypatch.setattr("nlplay.data.cache._build_hf_dataset", build)
+    old = manager.get_partition_paths()
+    assert pd.read_csv(old.train).values.tolist() == [[0, "train"]]
+    real_replace = os.replace
+
+    def interrupt_publish(source, destination):
+        if Path(destination).name.startswith(".current-"):
+            raise OSError("interrupted publish")
+        real_replace(source, destination)
+
+    with monkeypatch.context() as patch:
+        patch.setattr("nlplay.data.cache.os.replace", interrupt_publish)
+        with pytest.raises(OSError, match="interrupted publish"):
+            manager._download(force_dl=True)
+
+    assert manager.get_partition_paths() == old
+    manager._download(force_dl=True)
+    new = manager.get_partition_paths()
+    assert new != old
+    assert Path(new.train).parent == Path(new.test).parent
+    assert Path(old.train).is_file() and Path(old.test).is_file()
 
 
 @needs_parquet
@@ -178,7 +211,7 @@ def test_hf_download_maps_string_labels_to_the_config_order(tmp_path, monkeypatc
     train_csv, _, _ = DSManager(DS.TREC_6.value, cache_dir=tmp_path).get_partition_paths()
 
     assert pd.read_csv(train_csv).values.tolist() == [[0, "Why ?"], [3, "Who ?"]]
-    assert list(pd.read_csv(tmp_path / "TREC_6" / "TREC6_labels.csv")["label"]) == ["DESC", "ENTY", "ABBR", "HUM", "NUM", "LOC"]
+    assert list(pd.read_csv(Path(train_csv).parent / "TREC6_labels.csv")["label"]) == ["DESC", "ENTY", "ABBR", "HUM", "NUM", "LOC"]
 
 
 @needs_parquet
@@ -244,10 +277,12 @@ def test_ds_manager_repairs_missing_validation_partition(tmp_path, monkeypatch, 
         shutil.copyfile(source, destination)
 
     monkeypatch.setattr("nlplay.data.cache.download_file_from_google_drive", download)
-    assert manager.get_partition_paths() == tuple(map(str, outputs))
-    assert manager.get_partition_paths() == tuple(map(str, outputs))
+    paths = manager.get_partition_paths()
+    assert manager.get_partition_paths() == paths
+    assert len({Path(path).parent for path in paths}) == 1
+    assert Path(paths.train).parent != outputs[0].parent
     assert downloads == ([] if archive_state == "complete" else [info["dl_url"]])
-    assert pd.read_csv(outputs[1]).values.tolist() == [[outputs[1].stem, 1]]
+    assert pd.read_csv(paths.val).values.tolist() == [[outputs[1].stem, 1]]
     assert not cached.exists()
 
 
