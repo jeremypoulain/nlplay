@@ -211,6 +211,15 @@ def test_preprocess_csv_distinguishes_factory_cleaner_configurations(tmp_path):
         # The same configuration again is a cache hit.
         assert preprocess_csv(src, cleaner_b, text_col=0, ncore=1, cache_dir=cache_dir) == out
 
+    # Bound methods of native owners carry the owner's value.
+    table_a, table_b = {"hello": "a:hello"}, {"hello": "b:hello"}
+    out_a = preprocess_csv(src, table_a.get, text_col=0, ncore=1, cache_dir=cache_dir)
+    out_b = preprocess_csv(src, table_b.get, text_col=0, ncore=1, cache_dir=cache_dir)
+    assert pd.read_csv(out_a)["text"].tolist() == ["a:hello"]
+    assert pd.read_csv(out_b)["text"].tolist() == ["b:hello"]
+    assert preprocess_csv(src, {"hello": "a:hello"}.get, text_col=0, ncore=1, cache_dir=cache_dir) == out_a
+    assert pd.read_csv(preprocess_csv(src, "<{}>".format, text_col=0, ncore=1, cache_dir=cache_dir))["text"].tolist() == ["<hello>"]
+
     # Insertion order and container type are part of the configuration.
     def make_replacer(pairs):
         def clean(text):
