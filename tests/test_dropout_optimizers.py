@@ -530,6 +530,39 @@ def test_lookahead_works_with_torch_schedulers():
         assert p.item() < 1.0
 
 
+@pytest.mark.parametrize("scheduler", [
+    lambda opt: torch.optim.lr_scheduler.CyclicLR(opt, base_lr=0.01, max_lr=0.1, step_size_up=2),
+    lambda opt: torch.optim.lr_scheduler.OneCycleLR(opt, max_lr=0.1, total_steps=4),
+])
+@pytest.mark.parametrize("base", [
+    lambda p: torch.optim.SGD(p, lr=0.1, momentum=0.9),
+    lambda p: torch.optim.Adam(p, lr=0.1),
+])
+def test_lookahead_works_with_momentum_cycling_schedulers(base, scheduler):
+    # CyclicLR and OneCycleLR cycle the momentum or betas they find in optimizer.defaults
+    p = nn.Parameter(torch.ones(1))
+    opt = Lookahead(base([p]), alpha=0.5, k=2)
+    sched = scheduler(opt)
+    for _ in range(3):
+        p.grad = torch.ones(1)
+        opt.step()
+        sched.step()
+    assert opt.defaults["alpha"] == 0.5 and opt.defaults["k"] == 2
+
+
+def test_lookahead_copy_steps_its_own_parameters_after_a_scheduler():
+    p = nn.Parameter(torch.ones(2))
+    opt = Lookahead(torch.optim.SGD([p], lr=0.1), alpha=0.5, k=2)
+    torch.optim.lr_scheduler.StepLR(opt, step_size=1)
+    copied = copy.deepcopy(opt)
+    copied_param = copied.param_groups[0]["params"][0]
+    copied_param.grad = torch.ones(2)
+    copied.step()
+    assert copied.step_count == 1 and opt.step_count == 0
+    torch.testing.assert_close(p.detach(), torch.ones(2))
+    assert copied_param.detach().lt(1).all()
+
+
 def test_lookahead_checkpoint_restores_alpha_and_k():
     p = nn.Parameter(torch.ones(1))
     opt = Lookahead(torch.optim.SGD([p], lr=0.1), alpha=0.2, k=2)
