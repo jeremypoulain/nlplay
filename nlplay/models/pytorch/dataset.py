@@ -1,26 +1,37 @@
 import gc
+import json
 import logging
 from pathlib import Path
 import os
 import re
 import string
 import time
+import warnings
 from collections.abc import Sequence
 import pandas as pd
 import numpy as np
 import torch
-from torch.utils.data import Dataset, DataLoader, TensorDataset
+from torch.utils.data import Dataset, TensorDataset
 from scipy.sparse import coo_matrix, csr_matrix
 from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.model_selection import train_test_split
-from keras_preprocessing.text import Tokenizer
-from keras_preprocessing import text
+from nlplay.data.partitions import Partitions
 from nlplay.features.fasttext_features import FastTextFeaturizer, read_word_vectors
 from nlplay.features.text_vectorizer import DataVectorizer
-from nlplay.models.pytorch.sequence_dataset import SequenceDataset
+from nlplay.models.pytorch.sequence_dataset import LengthBucketBatchSampler, SequenceDataset
 from nlplay.models.pytorch.utils import encode_labels, label_classes
 from nlplay.utils.parlib import parallelApply
 from nlplay.utils.utils import get_elapsed_time
+
+logger = logging.getLogger(__name__)
+
+
+def _warn_legacy_archive(filename):
+    warnings.warn(
+        f"{filename} is a legacy archive: loading it unpickles its objects, which can run arbitrary code. Only load "
+        "files you created, or delete the cached archive to rebuild it in the current format.",
+        UserWarning, stacklevel=3,
+    )
 
 
 def pad_sequences(sequences, maxlen: int | None = None, padding: str = "pre", truncating: str = "pre",
@@ -120,7 +131,13 @@ class SparseCSRDataset(Dataset):
 
 
 class CSRDatasetGenerator(object):
-    def __init__(self, seed: int = 123):
+    def __init__(self, seed: int = 123, sparse: bool = False):
+        """
+        :param seed: seed of the validation split.
+        :param sparse: SparseCSRDataset partitions, batched as sparse CSR tensors (SMLinearModel accepts them),
+            instead of CSRDataset ones, whose rows are densified one by one.
+        """
+        self.sparse = sparse
 
         self.seed = seed
         self.train_file = None
@@ -141,13 +158,16 @@ class CSRDatasetGenerator(object):
         self.y_val = None
 
         self.vectorizer = None
-        logging.getLogger(__name__)
+
+    def _dataset(self, X, labels):
+        return SparseCSRDataset(X, labels) if self.sparse else CSRDataset(X, labels)
 
     def from_csv(
         self,
         train_file: str,
-        test_file: str = None,
+        *,
         val_file: str = None,
+        test_file: str = None,
         val_size: float = 0.0,
         text_col_idx=0,
         label_col_idx=1,
@@ -167,7 +187,7 @@ class CSRDatasetGenerator(object):
         preprocess_ncore=2,
     ):
 
-        logging.info("Starting Data Preparation...")
+        logger.info("Starting Data Preparation...")
         start_time = time.time()
 
         self.train_file = train_file
@@ -216,7 +236,7 @@ class CSRDatasetGenerator(object):
         self.num_classes = len(self.classes_)
         del X, y
 
-        train_ds = CSRDataset(self.X_train, encode_labels(self.y_train, self.classes_))
+        train_ds = self._dataset(self.X_train, encode_labels(self.y_train, self.classes_))
         gc.collect()
 
         if self.test_file is not None:
@@ -231,7 +251,7 @@ class CSRDatasetGenerator(object):
             self.X_test = self.vectorizer.transform(X)
             self.y_test = y
             del X, y
-            test_ds = CSRDataset(self.X_test, encode_labels(self.y_test, self.classes_))
+            test_ds = self._dataset(self.X_test, encode_labels(self.y_test, self.classes_))
             gc.collect()
 
         if self.val_file is not None or split_validation:
@@ -249,24 +269,24 @@ class CSRDatasetGenerator(object):
             self.X_val = self.vectorizer.transform(X)
             self.y_val = y
             del X, y
-            val_ds = CSRDataset(self.X_val, encode_labels(self.y_val, self.classes_))
+            val_ds = self._dataset(self.X_val, encode_labels(self.y_val, self.classes_))
 
             gc.collect()
 
-        logging.info(
+        logger.info(
             "Data Preparation Completed - Time elapsed: " + get_elapsed_time(start_time)
         )
 
-        if self.val_file is not None or split_validation:
-            if self.test_file is not None:
-                return train_ds, test_ds, val_ds
-            return train_ds, val_ds
-        return train_ds
+        return Partitions(
+            train_ds,
+            val_ds if self.val_file is not None or split_validation else None,
+            test_ds if self.test_file is not None else None,
+        )
 
-    def from_numpy(self, train_data_file, test_data_file=None, val_data_file=None):
-        """Load partitions in train, test, validation order, as with from_csv."""
+    def from_numpy(self, train_data_file, *, val_data_file=None, test_data_file=None):
+        """Load the saved partitions, returned as Partitions(train, val, test) like from_csv."""
         datasets = []
-        for split, filename in (("train", train_data_file), ("test", test_data_file), ("val", val_data_file)):
+        for split, filename in (("train", train_data_file), ("val", val_data_file), ("test", test_data_file)):
             if filename is None:
                 setattr(self, f"X_{split}", None)
                 setattr(self, f"y_{split}", None)
@@ -278,17 +298,17 @@ class CSRDatasetGenerator(object):
                     y = archive["y"]
                 else:
                     # Legacy archives contain pickled SciPy objects. Load only trusted legacy files.
+                    _warn_legacy_archive(filename)
                     with np.load(filename, allow_pickle=True) as legacy:
                         X, y = csr_matrix(legacy["X"].item()), legacy["y"]
             setattr(self, f"X_{split}", X)
             setattr(self, f"y_{split}", y)
-            datasets.append(CSRDataset(X, y))
+            datasets.append((split, X, y))
         self.vocab_size = self.X_train.shape[1]
         self.classes_ = label_classes(self.y_train)
         self.num_classes = len(self.classes_)
-        for dataset in datasets:
-            dataset.labels = encode_labels(dataset.labels, self.classes_)
-        return tuple(datasets) if len(datasets) > 1 else datasets[0]
+        built = {split: self._dataset(X, encode_labels(y, self.classes_)) for split, X, y in datasets}
+        return Partitions(built["train"], built.get("val"), built.get("test"))
 
     def to_numpy(self, dest_folder):
         """Save CSR buffers and labels without pickling the SciPy matrix."""
@@ -325,7 +345,6 @@ class NBSVMDatasetGenerator(object):
         self.r = None
         self.vectorizer = None
 
-        logging.getLogger(__name__)
 
     def _bow2adjlist(self, X, max_seq=None):
         x = coo_matrix(X)
@@ -343,8 +362,9 @@ class NBSVMDatasetGenerator(object):
     def from_csv(
         self,
         train_file: str,
-        test_file: str = None,
+        *,
         val_file: str = None,
+        test_file: str = None,
         val_size: float = 0.0,
         text_col_idx=0,
         label_col_idx=1,
@@ -366,8 +386,8 @@ class NBSVMDatasetGenerator(object):
         ds_type="Dataset",
     ):
 
-        logging.info("Starting Data Preparation...")
-        logging.info("  Training Data ...")
+        logger.info("Starting Data Preparation...")
+        logger.info("  Training Data ...")
         start_time = time.time()
 
         self.train_file = train_file
@@ -413,7 +433,7 @@ class NBSVMDatasetGenerator(object):
         self.y_train = y
 
         if self.test_file is not None:
-            logging.info("  Test Data ...")
+            logger.info("  Test Data ...")
             df = pd.read_csv(self.test_file, sep=sep, encoding=encoding, header=header)
             if preprocess_func is not None:
                 df[df.columns[self.text_col_idx]] = parallelApply(
@@ -428,7 +448,7 @@ class NBSVMDatasetGenerator(object):
             if split_validation:
                 X, y = X_val, y_val
             else:
-                logging.info("  Validation Data ...")
+                logger.info("  Validation Data ...")
                 df = pd.read_csv(self.val_file, sep=sep, encoding=encoding, header=header)
                 if preprocess_func is not None:
                     df[df.columns[self.text_col_idx]] = parallelApply(
@@ -441,7 +461,7 @@ class NBSVMDatasetGenerator(object):
             self.y_val = y
 
         datasets = self._build_datasets(ds_max_seq)
-        logging.info("Data Preparation Completed - Time elapsed: %s", get_elapsed_time(start_time))
+        logger.info("Data Preparation Completed - Time elapsed: %s", get_elapsed_time(start_time))
         return datasets
 
     def _build_datasets(self, max_seq):
@@ -465,8 +485,9 @@ class NBSVMDatasetGenerator(object):
         self.r = (np.log(positive / positive.sum(axis=1, keepdims=True))
                   - np.log(negative / negative.sum(axis=1, keepdims=True))).T
 
-        datasets = [self.r, self._presence_dataset(self.X_train, self.y_train, max_seq)]
-        for split in ("test", "val"):
+        # The ratios stay available as self.r
+        datasets = {"train": self._presence_dataset(self.X_train, self.y_train, max_seq)}
+        for split in ("val", "test"):
             X = getattr(self, f"X_{split}")
             if X is None:
                 continue
@@ -477,8 +498,8 @@ class NBSVMDatasetGenerator(object):
                 raise ValueError(f"{split} labels must be present in the training split")
             indices = np.searchsorted(self.classes_, y)
             setattr(self, f"y_{split}", indices)
-            datasets.append(self._presence_dataset(X, indices, max_seq))
-        return tuple(datasets)
+            datasets[split] = self._presence_dataset(X, indices, max_seq)
+        return Partitions(datasets["train"], datasets.get("val"), datasets.get("test"))
 
     @staticmethod
     def _presence_dataset(X, y, max_seq):
@@ -496,13 +517,14 @@ class NBSVMDatasetGenerator(object):
     def from_numpy(
         self,
         train_data_file: str,
-        test_data_file: str = None,
+        *,
         val_data_file: str = None,
+        test_data_file: str = None,
         ds_type="Dataset",
         ds_max_seq=None,
     ):
         """Read a saved sparse corpus and recompute ratios on the training partition."""
-        for split, filename in (("train", train_data_file), ("test", test_data_file), ("val", val_data_file)):
+        for split, filename in (("train", train_data_file), ("val", val_data_file), ("test", test_data_file)):
             if filename is None:
                 setattr(self, f"X_{split}", None)
                 setattr(self, f"y_{split}", None)
@@ -517,6 +539,7 @@ class NBSVMDatasetGenerator(object):
                         ds_max_seq = saved_limit if saved_limit >= 0 else None
                 else:
                     # Compatibility for trusted archives written by the old exporter.
+                    _warn_legacy_archive(filename)
                     with np.load(filename, allow_pickle=True) as legacy:
                         X = csr_matrix(legacy["X"].item())
                         y = legacy["y"]
@@ -569,6 +592,123 @@ class NNDataset(Dataset):
         return X, y
 
 
+class _TextTokenizer:
+    """
+    Word tokenizer with the semantics NNDatasetGenerator relied on from the archived keras_preprocessing
+    package, reimplemented here so the PyTorch datasets have no dead dependency: ids are 1-based, ordered
+    by decreasing train frequency (ties keep first-appearance order), unknown words are dropped (or mapped
+    to oov_token when set), and texts_to_sequences drops ids >= num_words. The JSON format is the one
+    keras_preprocessing wrote ({"class_name": "Tokenizer", "config": {...}} with nested JSON strings), so
+    tokenizer.json files saved by the old exporter still load, and files written here still load there.
+    """
+
+    _DEFAULT_FILTERS = '!"#$%&\'()*+,-./:;<=>?@[\\]^_`{|}~\t\n'
+
+    def __init__(self, num_words=None, filters=None, lower=True, split=" ", oov_token=None):
+        self.num_words = num_words
+        self.filters = self._DEFAULT_FILTERS if filters is None else filters
+        self.lower = lower
+        self.split = split
+        self.oov_token = oov_token
+        self.word_counts = {}
+        self.word_docs = {}
+        self.document_count = 0
+        self.word_index = {}
+        self.index_word = {}
+
+    def _text_to_words(self, text):
+        if isinstance(text, list):
+            return [word.lower() if self.lower else word for word in text]
+        if self.lower:
+            text = text.lower()
+        if self.filters:
+            text = text.translate(str.maketrans({char: self.split for char in self.filters}))
+        if not self.split:
+            return list(text)
+        return [word for word in text.split(self.split) if word]
+
+    def fit_on_texts(self, texts):
+        for text in texts:
+            self.document_count += 1
+            seen = set()
+            for word in self._text_to_words(text):
+                self.word_counts[word] = self.word_counts.get(word, 0) + 1
+                seen.add(word)
+            for word in seen:
+                self.word_docs[word] = self.word_docs.get(word, 0) + 1
+        # Frequency order, ties keep first-appearance order (dict order, sort is stable), as keras did.
+        ranked = sorted(self.word_counts.items(), key=lambda item: -item[1])
+        self.word_counts = dict(ranked)
+        # The oov_token is forced to index 1 by heading the ranked list: when it is also a fitted word,
+        # its later occurrence wins the zip below, exactly as in keras_preprocessing.
+        vocabulary = ([self.oov_token] if self.oov_token is not None else []) + [w for w, _ in ranked]
+        self.word_index = dict(zip(vocabulary, range(1, len(vocabulary) + 1)))
+        self.index_word = {i: word for word, i in self.word_index.items()}
+        return self
+
+    def texts_to_sequences(self, texts):
+        oov_index = self.word_index.get(self.oov_token) if self.oov_token is not None else None
+        sequences = []
+        for text in texts:
+            sequence = []
+            for word in self._text_to_words(text):
+                index = self.word_index.get(word)
+                if index is not None:
+                    # keras tested `if num_words`, so 0 and None both mean no cutoff.
+                    if self.num_words and index >= self.num_words:
+                        # Words past the cutoff fall back to the oov index, as in keras_preprocessing.
+                        index = oov_index
+                    if index is not None:
+                        sequence.append(index)
+                elif oov_index is not None:
+                    sequence.append(oov_index)
+            sequences.append(sequence)
+        return sequences
+
+    def to_json(self):
+        config = {
+            "num_words": self.num_words,
+            "filters": self.filters,
+            "lower": self.lower,
+            "split": self.split,
+            "char_level": False,
+            "oov_token": self.oov_token,
+            "document_count": self.document_count,
+            "word_counts": json.dumps(self.word_counts),
+            "word_docs": json.dumps(self.word_docs),
+            "word_index": json.dumps(self.word_index),
+            "index_word": json.dumps({str(i): w for i, w in self.index_word.items()}),
+            "index_docs": json.dumps(
+                {str(i): self.word_docs[w] for w, i in self.word_index.items() if w in self.word_docs}
+            ),
+        }
+        return json.dumps({"class_name": "Tokenizer", "config": config}, separators=(",", ": "))
+
+    @classmethod
+    def from_json(cls, json_string):
+        data = json.loads(json_string)
+        config = data["config"] if isinstance(data, dict) and "config" in data else data
+        if config.get("char_level"):
+            raise ValueError("character-level tokenizer.json files are not supported")
+        tokenizer = cls(
+            num_words=config.get("num_words"),
+            filters=config.get("filters"),
+            lower=config.get("lower", True),
+            split=config.get("split", " "),
+            oov_token=config.get("oov_token"),
+        )
+
+        def _as_dict(value):
+            return json.loads(value) if isinstance(value, str) else (value or {})
+
+        tokenizer.word_counts = {str(w): int(c) for w, c in _as_dict(config.get("word_counts")).items()}
+        tokenizer.word_docs = {str(w): int(c) for w, c in _as_dict(config.get("word_docs")).items()}
+        tokenizer.word_index = {str(w): int(i) for w, i in _as_dict(config.get("word_index")).items()}
+        tokenizer.index_word = {i: w for w, i in tokenizer.word_index.items()}
+        tokenizer.document_count = int(config.get("document_count", 0))
+        return tokenizer
+
+
 class NNDatasetGenerator(object):
     def __init__(self, seed: int = 123):
 
@@ -591,17 +731,13 @@ class NNDatasetGenerator(object):
         self.X_val = None
         self.y_val = None
 
-        logging.basicConfig(
-            format="%(asctime)s %(message)s",
-            level=logging.DEBUG,
-            datefmt="%Y-%m-%d %H:%M:%S",
-        )
 
     def from_csv(
         self,
         train_file: str,
-        test_file: str = None,
+        *,
         val_file: str = None,
+        test_file: str = None,
         val_size: float = 0.1,
         text_col_idx=0,
         label_col_idx=1,
@@ -633,7 +769,7 @@ class NNDatasetGenerator(object):
                 texts, labels, stratify=labels, test_size=val_size, random_state=self.seed,
             )
             validation = val_texts, val_labels
-        self.tokenizer = Tokenizer(num_words=max_features, lower=False, filters="")
+        self.tokenizer = _TextTokenizer(num_words=max_features, lower=False, filters="")
         self.tokenizer.fit_on_texts(texts)
         self.classes_ = label_classes(labels)
         self.num_classes = len(self.classes_)
@@ -651,8 +787,8 @@ class NNDatasetGenerator(object):
         self.vocab = {word: i for word, i in self.tokenizer.word_index.items() if i < self.vocab_size}
 
         test = read(test_file) if test_file is not None else None
-        datasets = []
-        for split, data in (("train", (texts, labels)), ("test", test), ("val", validation)):
+        datasets = {}
+        for split, data in (("train", (texts, labels)), ("val", validation), ("test", test)):
             if data is None:
                 setattr(self, f"X_{split}", None)
                 setattr(self, f"y_{split}", None)
@@ -663,8 +799,8 @@ class NNDatasetGenerator(object):
             X = pad_sequences(ids, maxlen=ds_max_seq)
             setattr(self, f"X_{split}", X)
             setattr(self, f"y_{split}", y)
-            datasets.append(self._as_dataset(X, encode_labels(y, self.classes_), ds_type))
-        return tuple(datasets) if len(datasets) > 1 else datasets[0]
+            datasets[split] = self._as_dataset(X, encode_labels(y, self.classes_), ds_type)
+        return Partitions(datasets["train"], datasets.get("val"), datasets.get("test"))
 
     @staticmethod
     def _as_dataset(X, y, ds_type):
@@ -701,13 +837,13 @@ class NNDatasetGenerator(object):
                                     ngram_keys=np.array([" ".join(map(str, key)) for key in self.token_indice], dtype=str),
                                     ngram_ids=list(self.token_indice.values()))
 
-    def from_numpy(self, train_data_file, test_data_file=None, val_data_file=None, ds_type="TensorDataset",
+    def from_numpy(self, train_data_file, *, val_data_file=None, test_data_file=None, ds_type="TensorDataset",
                    tokenizer_file=None):
         """Load padded arrays and the tokenizer JSON placed alongside them by to_numpy."""
         path = Path(tokenizer_file) if tokenizer_file else Path(train_data_file).with_name("tokenizer.json")
-        self.tokenizer = text.tokenizer_from_json(path.read_text(encoding="utf-8")) if path.is_file() else None
-        datasets = []
-        for split, filename in (("train", train_data_file), ("test", test_data_file), ("val", val_data_file)):
+        self.tokenizer = _TextTokenizer.from_json(path.read_text(encoding="utf-8")) if path.is_file() else None
+        datasets = {}
+        for split, filename in (("train", train_data_file), ("val", val_data_file), ("test", test_data_file)):
             if filename is None:
                 setattr(self, f"X_{split}", None)
                 setattr(self, f"y_{split}", None)
@@ -725,11 +861,11 @@ class NNDatasetGenerator(object):
                     } if "ngram_keys" in archive else {}
             setattr(self, f"X_{split}", X)
             setattr(self, f"y_{split}", y)
-            datasets.append(self._as_dataset(X, encode_labels(y, self.classes_), ds_type))
+            datasets[split] = self._as_dataset(X, encode_labels(y, self.classes_), ds_type)
         self.vocab = {} if self.tokenizer is None else {
             word: i for word, i in self.tokenizer.word_index.items() if i < self.vocab_size
         }
-        return tuple(datasets) if len(datasets) > 1 else datasets[0]
+        return Partitions(datasets["train"], datasets.get("val"), datasets.get("test"))
 
 
 class DSGenerator(object):
@@ -757,12 +893,11 @@ class DSGenerator(object):
 
         self.params = {}
 
-        logging.getLogger(__name__)
 
     @staticmethod
-    def _dataset(sequences, labels, max_seq, ds_type):
+    def _dataset(sequences, labels, max_seq, ds_type, bucket=False):
         if ds_type == "SequenceDataset":
-            dataset = SequenceDataset(sequences, labels, max_len=max_seq, bucket=False)
+            dataset = SequenceDataset(sequences, labels, max_len=max_seq, bucket=bucket)
             return dataset.sequences, dataset
         padded = pad_sequences(sequences, maxlen=max_seq, padding="post")
         if ds_type == "TensorDataset":
@@ -772,8 +907,9 @@ class DSGenerator(object):
     def from_csv(
         self,
         train_file: str,
-        test_file: str = None,
+        *,
         val_file: str = None,
+        test_file: str = None,
         val_size: float = 0.0,
         text_col_idx=0,
         label_col_idx=1,
@@ -790,10 +926,17 @@ class DSGenerator(object):
         max_features=20000,
         ds_max_seq=1000,
         ds_type="TensorDataset",
+        bucket: bool = False,
     ):
+        """
+        :param ds_type: "TensorDataset" or "NNDataset" (sequences padded to ds_max_seq), or "SequenceDataset"
+            (padded per batch).
+        :param bucket: with ds_type="SequenceDataset", batch sequences of similar lengths together, see
+            LengthBucketBatchSampler; ignored by the other dataset types.
+        """
 
-        logging.info("Starting Data Preparation ...")
-        logging.info("  Training Data ...")
+        logger.info("Starting Data Preparation ...")
+        logger.info("  Training Data ...")
         start_time = time.time()
 
         np.random.seed(self.seed)
@@ -833,7 +976,7 @@ class DSGenerator(object):
         X = self.vectorizer.fit_transform(X)
         self.classes_ = label_classes(y)
         self.y_train = encode_labels(y, self.classes_)
-        self.X_train, train_ds = self._dataset(X, self.y_train, ds_max_seq, ds_type)
+        self.X_train, train_ds = self._dataset(X, self.y_train, ds_max_seq, ds_type, bucket)
         del X, y
         gc.collect()
 
@@ -842,7 +985,7 @@ class DSGenerator(object):
         self.num_classes = len(self.classes_)
 
         if self.test_file is not None:
-            logging.info("  Test Data ...")
+            logger.info("  Test Data ...")
             df = pd.read_csv(self.test_file, sep=sep, encoding=encoding, header=header)
             X = df[df.columns[self.text_col_idx]].fillna("").tolist()
             y = df[df.columns[self.label_col_idx]].to_numpy(copy=True)
@@ -850,12 +993,12 @@ class DSGenerator(object):
 
             X = self.vectorizer.transform(X)
             self.y_test = encode_labels(y, self.classes_)
-            self.X_test, test_ds = self._dataset(X, self.y_test, ds_max_seq, ds_type)
+            self.X_test, test_ds = self._dataset(X, self.y_test, ds_max_seq, ds_type, bucket)
             del X, y
             gc.collect()
 
         if (val_size > 0.0 and self.val_file is None) or self.val_file is not None:
-            logging.info("  Validation Data ...")
+            logger.info("  Validation Data ...")
             if self.val_file is not None:
                 df = pd.read_csv(self.val_file, sep=sep, encoding=encoding, header=header)
                 X_val = df[df.columns[self.text_col_idx]].fillna("").tolist()
@@ -863,11 +1006,11 @@ class DSGenerator(object):
                 del df
             X_val = self.vectorizer.transform(X_val)
             self.y_val = encode_labels(y_val, self.classes_)
-            self.X_val, val_ds = self._dataset(X_val, self.y_val, ds_max_seq, ds_type)
+            self.X_val, val_ds = self._dataset(X_val, self.y_val, ds_max_seq, ds_type, bucket)
             del X_val, y_val
             gc.collect()
 
-        logging.info(
+        logger.info(
             "Data Preparation Completed - Time elapsed: " + get_elapsed_time(start_time)
         )
 
@@ -891,11 +1034,11 @@ class DSGenerator(object):
         else:
             self.params.update({"preprocess_func": None})
 
-        if self.val_file is not None or val_size > 0:
-            if self.test_file is not None:
-                return train_ds, test_ds, val_ds
-            return train_ds, val_ds
-        return train_ds
+        return Partitions(
+            train_ds,
+            val_ds if self.val_file is not None or val_size > 0 else None,
+            test_ds if self.test_file is not None else None,
+        )
 
 
 def encode_batch(features: Sequence[np.ndarray]) -> tuple[torch.Tensor, torch.Tensor]:
@@ -912,20 +1055,30 @@ def encode_batch(features: Sequence[np.ndarray]) -> tuple[torch.Tensor, torch.Te
 class FastTextDataset(Dataset):
     """
     Variable length feature ids and labels, padded per batch by collate_fn, which the
-    PytorchModelTrainer uses automatically.
+    PytorchModelTrainer uses automatically, as batch_sampler when length_bucketing is on.
     """
 
-    def __init__(self, features: Sequence[np.ndarray], labels, padding_idx: int):
+    def __init__(self, features: Sequence[np.ndarray], labels, padding_idx: int, length_bucketing: bool = False):
         """
         :param features: feature ids of each text, from FastTextFeaturizer.transform.
         :param labels: class index of each text.
         :param padding_idx: HashedFastText.padding_idx, i.e. FastTextFeaturizer.num_features.
+        :param length_bucketing: batch texts of similar numbers of features together (LengthBucketBatchSampler),
+            which saves most of the padding on corpora of mixed lengths.
         """
         if len(features) != len(labels):
             raise ValueError("features and labels must have the same length")
         self.features = features
         self.labels = torch.tensor(np.asarray(labels), dtype=torch.long)
         self.padding_idx = padding_idx
+        self.length_bucketing = length_bucketing
+
+    def batch_sampler(self, batch_size: int, shuffle: bool) -> LengthBucketBatchSampler | None:
+        """:returns: the batch sampler the trainer uses, None for plain batches of batch_size."""
+        if not self.length_bucketing:
+            return None
+        return LengthBucketBatchSampler([max(1, len(f)) for f in self.features], batch_size=batch_size,
+                                        shuffle=shuffle)
 
     def __len__(self):
         return len(self.features)
@@ -952,8 +1105,13 @@ class FastTextDatasetGenerator(object):
     padded per batch by FastTextDataset.collate_fn.
     """
 
-    def __init__(self, seed: int = 123):
+    def __init__(self, seed: int = 123, length_bucketing: bool = False):
+        """
+        :param seed: seed of the validation split.
+        :param length_bucketing: FastTextDataset partitions batching texts of similar lengths together.
+        """
         self.seed = seed
+        self.length_bucketing = length_bucketing
         self.train_file = None
         self.test_file = None
         self.val_file = None
@@ -981,13 +1139,15 @@ class FastTextDatasetGenerator(object):
         return X, y
 
     def _to_dataset(self, X, y):
-        return FastTextDataset(self.featurizer.transform(X), encode_labels(y, self.classes_), self.num_features)
+        return FastTextDataset(self.featurizer.transform(X), encode_labels(y, self.classes_), self.num_features,
+                               length_bucketing=self.length_bucketing)
 
     def from_csv(
         self,
         train_file: str,
-        test_file: str = None,
+        *,
         val_file: str = None,
+        test_file: str = None,
         val_size: float = 0.0,
         text_col_idx=0,
         label_col_idx=1,
@@ -1010,10 +1170,11 @@ class FastTextDatasetGenerator(object):
         :param pretrained_vec_file: .vec / GloVe file, its words are added to the vocabulary as fastText
             -pretrainedVectors, load them with HashedFastText.load_word_vectors(ds.featurizer,
             ds.pretrained_words, ds.pretrained_vectors).
-        :returns: train_ds, then test_ds if test_file is given, then val_ds if val_file or val_size is given.
+        :returns: Partitions(train, val, test) of FastTextDatasets, val None without val_file or val_size, test
+            None without test_file.
         """
-        logging.info("Starting Data Preparation ...")
-        logging.info("  Training Data ...")
+        logger.info("Starting Data Preparation ...")
+        logger.info("  Training Data ...")
         start_time = time.time()
 
         self.train_file = train_file
@@ -1048,24 +1209,24 @@ class FastTextDatasetGenerator(object):
         train_ds = self._to_dataset(X, y)
         del X, y
         gc.collect()
-        datasets = [train_ds]
+        val_ds = test_ds = None
 
         if test_file is not None:
-            logging.info("  Test Data ...")
-            datasets.append(self._to_dataset(*self._read_csv(test_file, *read_args)))
+            logger.info("  Test Data ...")
+            test_ds = self._to_dataset(*self._read_csv(test_file, *read_args))
 
         if val_file is not None:
             X_val, y_val = self._read_csv(val_file, *read_args)
         if X_val is not None:
-            logging.info("  Validation Data ...")
-            datasets.append(self._to_dataset(X_val, y_val))
+            logger.info("  Validation Data ...")
+            val_ds = self._to_dataset(X_val, y_val)
             del X_val, y_val
             gc.collect()
 
         self.num_classes = len(self.classes_)
         self.class_counts = train_ds.labels.bincount(minlength=self.num_classes).tolist()
 
-        logging.info(
+        logger.info(
             "Data Preparation Completed - Time elapsed: " + get_elapsed_time(start_time)
         )
 
@@ -1088,4 +1249,4 @@ class FastTextDatasetGenerator(object):
             "num_classes": self.num_classes,
         }
 
-        return tuple(datasets) if len(datasets) > 1 else train_ds
+        return Partitions(train_ds, val_ds, test_ds)

@@ -1,0 +1,13 @@
+version: 2
+updates:
+  # Pinned GitHub Actions commits
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+  # pyproject.toml dependencies
+  - package-ecosystem: pip
+    directory: /
+    schedule:
+      interval: monthly
+    open-pull-requests-limit: 5

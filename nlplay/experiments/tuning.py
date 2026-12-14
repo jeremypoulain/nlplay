@@ -1,6 +1,6 @@
 """
 Hyperparameter search of PytorchModelTrainer and scikit-learn models with Optuna (optional dependency,
-pip install optuna).
+the nlplay[tuning] extra).
 
 The datasets are built once, outside of the objective. Each trial builds its model and optimizer from the
 values the trial suggests, trains it on the train split with a fixed seed, and returns the best validation
@@ -25,6 +25,8 @@ from nlplay.models.pytorch.metrics import LOWER_IS_BETTER, MONITOR_METRICS
 from nlplay.models.pytorch.trainer import PytorchModelTrainer
 from nlplay.models.pytorch.utils import set_seed
 
+logger = logging.getLogger(__name__)
+
 PRUNERS = ("hyperband", "median", "none")
 SAMPLERS = ("tpe", "gp")
 
@@ -34,7 +36,7 @@ def _optuna():
     try:
         import optuna
     except ImportError as error:
-        raise ImportError("nlplay.experiments.tuning requires optuna: pip install optuna") from error
+        raise ImportError('nlplay.experiments.tuning requires optuna: pip install "nlplay[tuning]"') from error
     return optuna
 
 
@@ -111,7 +113,7 @@ def make_objective(
             raise _optuna().TrialPruned(f"pruned after epoch {len(trainer.history)}")
         if trainer.best_score is None:
             # No finite validation score: Optuna records a NaN value as a failed trial
-            logging.warning("Trial %d has no finite validation score", trial.number)
+            logger.warning("Trial %d has no finite validation score", trial.number)
             return float("nan")
         return float(trainer.best_score)
 

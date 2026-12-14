@@ -6,12 +6,26 @@ normalization of their own, so that every tokenizer sees the same text.
 import json
 from collections import Counter
 from collections.abc import Iterable, Sequence
+from typing import TYPE_CHECKING
 
 import numpy as np
-from tokenizers import Tokenizer, decoders, models, pre_tokenizers, trainers
+
+if TYPE_CHECKING:
+    # Type only: tokenizers is optional (nlplay[hf] extra) and imported lazily in _tokenizers().
+    from tokenizers import Tokenizer
 
 PAD_TOKEN = "<pad>"
 UNK_TOKEN = "<unk>"
+
+
+def _tokenizers():
+    # tokenizers is optional (nlplay[hf] extra): WordEncoder must import and run without it, only
+    # ByteBPEEncoder needs it (see nlplay.experiments.tuning._optuna for the same pattern).
+    try:
+        import tokenizers
+    except ImportError as error:
+        raise ImportError('ByteBPEEncoder requires tokenizers: pip install "nlplay[hf]"') from error
+    return tokenizers
 
 
 class SequenceEncoder:
@@ -128,14 +142,15 @@ class ByteBPEEncoder(SequenceEncoder):
         self.tokenizer = None
 
     def fit(self, texts: Iterable[str]) -> "ByteBPEEncoder":
-        tokenizer = Tokenizer(models.BPE())
-        tokenizer.pre_tokenizer = pre_tokenizers.ByteLevel(add_prefix_space=True)
-        tokenizer.decoder = decoders.ByteLevel()
-        trainer = trainers.BpeTrainer(
+        tokenizers = _tokenizers()
+        tokenizer = tokenizers.Tokenizer(tokenizers.models.BPE())
+        tokenizer.pre_tokenizer = tokenizers.pre_tokenizers.ByteLevel(add_prefix_space=True)
+        tokenizer.decoder = tokenizers.decoders.ByteLevel()
+        trainer = tokenizers.trainers.BpeTrainer(
             vocab_size=self.target_vocab_size,
             min_frequency=self.min_frequency,
             special_tokens=[PAD_TOKEN],
-            initial_alphabet=pre_tokenizers.ByteLevel.alphabet(),
+            initial_alphabet=tokenizers.pre_tokenizers.ByteLevel.alphabet(),
             show_progress=False,
         )
         tokenizer.train_from_iterator(texts, trainer)
@@ -166,14 +181,14 @@ class ByteBPEEncoder(SequenceEncoder):
 
     @classmethod
     def load(cls, path: str) -> "ByteBPEEncoder":
-        tokenizer = Tokenizer.from_file(path)
+        tokenizer = _tokenizers().Tokenizer.from_file(path)
         if tokenizer.token_to_id(PAD_TOKEN) != cls.padding_idx:
             raise ValueError(f"{path} must map {PAD_TOKEN} to id {cls.padding_idx}")
         encoder = cls(tokenizer.get_vocab_size())
         encoder.tokenizer = tokenizer
         return encoder
 
-    def _fitted_tokenizer(self) -> Tokenizer:
+    def _fitted_tokenizer(self) -> "Tokenizer":
         if self.tokenizer is None:
             raise RuntimeError("the encoder must be fitted first")
         return self.tokenizer

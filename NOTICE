@@ -1,0 +1,50 @@
+nlplay
+Copyright (c) 2020-2026 Jeremy Poulain
+
+nlplay is distributed under the MIT License (see LICENSE). Portions of nlplay
+are adapted from other open-source projects, listed below with the license
+stated by each project in its repository (verified through the GitHub license
+API). Those portions remain under their respective licenses; each adapted file
+also keeps its original header naming its source project.
+
+- SRU (Simple Recurrent Units) — nlplay/models/pytorch/classifiers/sru/
+  (sru_model.py, srupp_model.py, sru_functional.py, cuda_functional.py and the
+  C++/CUDA sources sru_cpu_impl.cpp, sru_cuda_impl.cpp, sru_cuda_kernel.cu)
+  adapted from ASAPP's sru project, https://github.com/asappresearch/sru (MIT).
+
+- FastTextClassifier — nlplay/models/sklearn/classifiers/skl_fasttext.py
+  inspired by Evgenii Nikitin's RedditScore,
+  https://github.com/crazyfrogspb/RedditScore (MIT, header kept in the file).
+
+- Prodigy optimizer — nlplay/models/pytorch/optimizer/prodigy.py
+  adapted from https://github.com/konstmish/prodigy (MIT).
+
+- Schedule-Free AdamW / SGD — nlplay/models/pytorch/optimizer/schedulefree.py
+  adapted from https://github.com/facebookresearch/schedule_free (Apache-2.0,
+  https://www.apache.org/licenses/LICENSE-2.0).
+
+- RAdam — nlplay/models/pytorch/optimizer/radam.py
+  adapted from https://github.com/LiyuanLucasLiu/RAdam (Apache-2.0).
+
+- AdaBound — nlplay/models/pytorch/optimizer/adabound.py
+  adapted from https://github.com/Luolc/AdaBound (Apache-2.0).
+
+- Lookahead — nlplay/models/pytorch/optimizer/lookahead.py
+  adapted from https://github.com/lonePatient/lookahead_pytorch and
+  https://github.com/alphadl/lookahead.pytorch (MIT).
+
+- AdaBelief — nlplay/models/pytorch/optimizer/adabelief.py
+  adapted from https://github.com/juntang-zhuang/Adabelief-Optimizer
+  (BSD-2-Clause).
+
+- DiffGrad — nlplay/models/pytorch/optimizer/diffgrad.py
+  adapted from https://github.com/lessw2020/Best-Deep-Learning-Optimizers
+  (Apache-2.0) and https://github.com/shivram1987/diffGrad.
+
+- Ranger — nlplay/models/pytorch/optimizer/ranger.py
+  adapted from https://github.com/lessw2020/Ranger-Deep-Learning-Optimizer
+  (Apache-2.0), itself crediting the RAdam, Lookahead and Gradient
+  Centralization projects in its file header.
+
+- QHAdam — nlplay/models/pytorch/optimizer/qhadam.py
+  adapted from https://github.com/facebookresearch/qhoptim (MIT).

@@ -4,17 +4,23 @@ import pytest
 import torch
 from scipy.sparse import csr_matrix
 
+from nlplay.data.partitions import Partitions
 from nlplay.models.pytorch.classifiers.exam import (
     EXAM,
     EXAMTextPredictor,
     load_exam_checkpoint,
     save_exam_checkpoint,
 )
+from nlplay.models.pytorch.classifiers.linear import SMLinearModel
 from nlplay.models.pytorch.classifiers.nbsvm import NBSVM
 from nlplay.models.pytorch.dataset import (
+    CSRDataset,
     CSRDatasetGenerator,
     DSGenerator,
+    FastTextDatasetGenerator,
     NBSVMDatasetGenerator,
+    NNDatasetGenerator,
+    SparseCSRDataset,
 )
 
 
@@ -24,7 +30,7 @@ def test_stop_words_option(tmp_path, stop_words, kept):
     pd.DataFrame({"text": ["this movie is not good", "a very good movie", "not a bad film"] * 4,
                   "label": [0, 1, 1] * 4}).to_csv(train_csv, index=False)
     ds = DSGenerator()
-    train_ds = ds.from_csv(train_file=str(train_csv), stop_words=stop_words, ngram_range=(1, 1), ds_max_seq=8)
+    train_ds = ds.from_csv(train_file=str(train_csv), stop_words=stop_words, ngram_range=(1, 1), ds_max_seq=8).train
     assert ("not" in ds.vocab) == kept
     assert ds.params["stop_words"] == stop_words
     # the ids of "this movie is not good", padded at the end
@@ -50,7 +56,7 @@ def _headerless_ds(tmp_path, ngram_range=(1, 1), ds_type="TensorDataset"):
     _write_headerless_csv(train_csv, train_rows)
     _write_headerless_csv(test_csv, test_rows)
     ds = DSGenerator()
-    train_ds = ds.from_csv(
+    train_ds, _, test_ds = ds.from_csv(
         train_file=str(train_csv),
         test_file=str(test_csv),
         text_col_idx=1,
@@ -64,6 +70,7 @@ def _headerless_ds(tmp_path, ngram_range=(1, 1), ds_type="TensorDataset"):
         ds_type=ds_type,
         val_size=0.0,
     )
+    assert len(test_ds) == len(test_rows)
     return ds, train_ds, train_rows, test_rows
 
 
@@ -200,12 +207,14 @@ def test_nbsvm_numpy_round_trip_restores_labels_ratios_and_sparse_batches(tmp_pa
     )
     pd.DataFrame({"text": ["a b", ""], "label": [10, 20]}).to_csv(test_csv, index=False)
     original = NBSVMDatasetGenerator()
-    ratios, train, test = original.from_csv(train_csv, test_csv, ngram_range=(1, 1), ds_max_seq=1)
+    train, _, test = original.from_csv(train_csv, test_file=test_csv, ngram_range=(1, 1), ds_max_seq=1)
+    ratios = original.r
     original.to_numpy(tmp_path)
     restored = NBSVMDatasetGenerator()
-    restored_ratios, restored_train, restored_test = restored.from_numpy(
-        tmp_path / "train_data_nbsvm.npz", tmp_path / "test_data_nbsvm.npz",
+    restored_train, _, restored_test = restored.from_numpy(
+        tmp_path / "train_data_nbsvm.npz", test_data_file=tmp_path / "test_data_nbsvm.npz",
     )
+    restored_ratios = restored.r
     np.testing.assert_array_equal(restored.classes_, [10, 20])
     np.testing.assert_allclose(restored_ratios, ratios)
     assert not np.allclose(ratios, 0)
@@ -217,9 +226,21 @@ def test_nbsvm_numpy_round_trip_restores_labels_ratios_and_sparse_batches(tmp_pa
 
     legacy = tmp_path / "legacy.npz"
     np.savez_compressed(legacy, X=original.X_train, y=original.classes_[original.y_train])
-    legacy_ratios, legacy_train = NBSVMDatasetGenerator().from_numpy(legacy)
-    np.testing.assert_allclose(legacy_ratios, ratios)
+    with pytest.warns(UserWarning, match="legacy archive"):
+        legacy_generator = NBSVMDatasetGenerator()
+        legacy_train = legacy_generator.from_numpy(legacy).train
+    np.testing.assert_allclose(legacy_generator.r, ratios)
     assert legacy_train.collate_fn([legacy_train[0]])[0].layout == torch.sparse_csr
+
+
+def test_legacy_csr_archive_loads_with_a_warning(tmp_path):
+    X = csr_matrix(np.array([[1.0, 0.0, 2.0], [0.0, 3.0, 0.0]]))
+    legacy = tmp_path / "legacy.npz"
+    np.savez_compressed(legacy, X=X, y=np.array([0, 1]))
+    generator = CSRDatasetGenerator()
+    with pytest.warns(UserWarning, match="legacy archive"):
+        train = generator.from_numpy(legacy).train
+    assert len(train) == 2 and (generator.X_train != X).nnz == 0
 
 
 @pytest.mark.parametrize("generator_class", [CSRDatasetGenerator, DSGenerator, NBSVMDatasetGenerator])
@@ -229,9 +250,9 @@ def test_validation_split_is_disjoint_and_vectorizer_fits_only_training(tmp_path
     pd.DataFrame({"text": [f"word{i}" for i in range(20)], "label": [0, 1] * 10}).to_csv(train_csv, index=False)
     pd.DataFrame({"text": ["onlytest", None, ""], "label": [1] * 3}).to_csv(test_csv, index=False)
     generator = generator_class()
-    train, test, val = generator.from_csv(
+    train, val, test = generator.from_csv(
         train_file=train_csv, test_file=test_csv, val_size=0.2, ngram_range=(1, 1), min_df=1,
-    )[-3:]
+    )
     assert (len(train), len(test), len(val)) == (16, 3, 4)
     vectorizer = generator.vectorizer
     fitted = vectorizer.vectorizer if generator_class is DSGenerator else vectorizer
@@ -239,3 +260,92 @@ def test_validation_split_is_disjoint_and_vectorizer_fits_only_training(tmp_path
     assert "onlytest" not in fitted.vocabulary_
     np.testing.assert_array_equal(generator.y_test, [1, 1, 1])
     np.testing.assert_array_equal(np.sort(generator.y_val), [0, 0, 1, 1])
+
+
+
+@pytest.mark.parametrize("generator_class", [
+    CSRDatasetGenerator, DSGenerator, NBSVMDatasetGenerator, NNDatasetGenerator, FastTextDatasetGenerator,
+])
+@pytest.mark.parametrize("splits, sizes", [
+    ({}, [20, None, None]),
+    ({"test_file": "test"}, [20, None, 3]),
+    ({"val_file": "val"}, [20, 2, None]),
+    ({"test_file": "test", "val_file": "val"}, [20, 2, 3]),
+])
+def test_generators_return_partitions_in_train_val_test_order(tmp_path, generator_class, splits, sizes):
+    for name, n in (("train", 20), ("test", 3), ("val", 2)):
+        rows = {"text": [f"{name} word{i}" for i in range(n)], "label": [i % 2 for i in range(n)]}
+        pd.DataFrame(rows).to_csv(tmp_path / f"{name}.csv", index=False)
+    files = {key: tmp_path / f"{name}.csv" for key, name in splits.items()}
+    # min_df: the defaults of the TF-IDF generator would prune the whole toy vocabulary
+    options = {"min_df": 1} if generator_class is CSRDatasetGenerator else {}
+    out = generator_class().from_csv(train_file=tmp_path / "train.csv", val_size=0.0, **files, **options)
+    assert isinstance(out, Partitions) and out._fields == ("train", "val", "test")
+    assert [None if ds is None else len(ds) for ds in out] == sizes
+    assert out.val is out[1] and out.test is out[2]
+
+def test_nn_dataset_generator_tokenizer_roundtrip(tmp_path):
+    # NNDatasetGenerator's word tokenizer replaces keras_preprocessing: ids by decreasing frequency
+    # (ties by first appearance), num_words cutoff, and a tokenizer.json other readers can load.
+    train_csv = tmp_path / "train.csv"
+    pd.DataFrame(
+        {"text": ["the cat sat", "the dog sat cat", "the bird"] * 4, "label": [0, 1, 0] * 4}
+    ).to_csv(train_csv, index=False)
+    generator = NNDatasetGenerator()
+    train_ds = generator.from_csv(
+        train_file=str(train_csv), val_size=0.0, ngram_range=(1, 1), max_features=3, ds_max_seq=4,
+    ).train
+    assert generator.tokenizer.word_index == {"the": 1, "cat": 2, "sat": 3, "dog": 4, "bird": 5}
+    # num_words=3 drops ids >= 3 ("sat") and unknown words
+    assert generator.tokenizer.texts_to_sequences(["the cat sat unseen"]) == [[1, 2]]
+    assert generator.vocab_size == 3
+    assert len(train_ds) == 12
+
+    # keras applied no cutoff for a falsy num_words: max_features=0 keeps every id (regression test)
+    no_cutoff = NNDatasetGenerator()
+    no_cutoff.from_csv(
+        train_file=str(train_csv), val_size=0.0, ngram_range=(1, 1), max_features=0, ds_max_seq=4,
+    )
+    assert no_cutoff.tokenizer.texts_to_sequences(["the cat sat bird"]) == [[1, 2, 3, 5]]
+
+    generator.to_numpy(tmp_path)
+    restored = NNDatasetGenerator()
+    train_npz = tmp_path / "train_data_nn.npz"
+    restored_ds = restored.from_numpy(train_npz).train
+    assert restored.tokenizer.word_index == generator.tokenizer.word_index
+    assert restored.vocab == generator.vocab
+    np.testing.assert_array_equal(restored.X_train, generator.X_train)
+    assert len(restored_ds) == len(train_ds)
+
+
+@pytest.mark.filterwarnings("ignore:Sparse CSR tensor support is in beta state")
+def test_sparse_csr_generator_batches_sparse_rows_for_the_linear_model(tmp_path):
+    train_csv = tmp_path / "train.csv"
+    pd.DataFrame({"text": [f"good movie {i}" if i % 2 else f"bad film {i}" for i in range(20)],
+                  "label": ["pos" if i % 2 else "neg" for i in range(20)]}).to_csv(train_csv, index=False)
+    dense_train, dense_val, _ = CSRDatasetGenerator().from_csv(train_file=train_csv, val_size=0.2, min_df=1)
+    generator = CSRDatasetGenerator(sparse=True)
+    sparse_train, sparse_val, _ = generator.from_csv(train_file=train_csv, val_size=0.2, min_df=1)
+    assert isinstance(sparse_train, SparseCSRDataset) and isinstance(dense_train, CSRDataset)
+
+    x, y = sparse_train.collate_fn([sparse_train[i] for i in range(len(sparse_train))])
+    dense_x = torch.stack([dense_train[i][0] for i in range(len(dense_train))])
+    torch.testing.assert_close(x.to_dense(), dense_x)
+    assert y.tolist() == [int(dense_train[i][1]) for i in range(len(dense_train))]
+
+    model = SMLinearModel(generator.vocab_size, 2).eval()
+    torch.testing.assert_close(model(x), model(dense_x))
+
+    generator.to_numpy(tmp_path / "npz")
+    restored = CSRDatasetGenerator(sparse=True).from_numpy(tmp_path / "npz" / "train_data.npz").train
+    assert isinstance(restored, SparseCSRDataset)
+    torch.testing.assert_close(restored.labels, sparse_train.labels)
+
+
+def test_ds_generator_bucketing_option(tmp_path):
+    train_csv = tmp_path / "train.csv"
+    texts = ["word " * (i % 7 + 1) + "end" for i in range(30)]
+    pd.DataFrame({"text": texts, "label": [i % 2 for i in range(30)]}).to_csv(train_csv, index=False)
+    kwargs = dict(train_file=train_csv, ds_type="SequenceDataset", stop_words=None, min_df=1, ngram_range=(1, 1))
+    assert DSGenerator().from_csv(**kwargs).train.batch_sampler(8, shuffle=False) is None
+    assert DSGenerator().from_csv(bucket=True, **kwargs).train.batch_sampler(8, shuffle=False) is not None

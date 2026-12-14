@@ -31,13 +31,13 @@ def load_pretrained_encoder(model_name: str = DEFAULT_MODEL):
         SDPA attention is requested explicitly so no flash-attn install is ever attempted, and hub
         kernels are disabled: their rotary variants only ship sm70+ builds (and need the kernels
         package), which breaks loading on CPU and older GPUs for no measurable gain here.
-    :raises ImportError: transformers is not installed (encoders need transformers >= 4.48).
+    :raises ImportError: transformers is not installed (the [hf] extra pins transformers >= 5.16).
     """
     try:
         from transformers import AutoModel, AutoTokenizer
     except ImportError as error:
         raise ImportError(
-            "EttinClassifier needs transformers >= 4.48 to load pretrained weights: pip install transformers"
+            'EttinClassifier needs transformers >= 5.16 to load pretrained weights: pip install "nlplay[hf]"'
         ) from error
     tokenizer = AutoTokenizer.from_pretrained(model_name)
     encoder = AutoModel.from_pretrained(model_name, attn_implementation="sdpa", use_kernels=False)

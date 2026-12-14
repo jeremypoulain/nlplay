@@ -1,4 +1,7 @@
+import hashlib
+import importlib.util
 import os
+import re
 import shutil
 import tarfile
 from pathlib import Path
@@ -9,16 +12,20 @@ import pandas as pd
 import pytest
 
 from nlplay.data.cache import (
+    CACHE_DIR_ENV,
+    CONFIG_FILE,
     DS,
     WV,
     CacheManager,
     DSManager,
     WordVectorsManager,
     _join_text_columns,
+    get_cache_folder,
     load_word_vectors,
     preprocess_csv,
 )
 from nlplay.features.fasttext_features import read_word_vectors
+from nlplay.utils.utils import read_config
 from nlplay.models.pytorch.pretrained import get_pretrained_vecs
 
 CALLS = []
@@ -59,7 +66,7 @@ def test_yahoo_reformat_keeps_each_row_text_and_shifts_labels(tmp_path):
 
     ds = DSManager(DS.YAHOO.value, cache_dir=tmp_path)
     ds._apply_post_dl_reformating(DS.YAHOO.value)
-    train_csv, test_csv, _ = ds.get_partition_paths()
+    train_csv, _, test_csv = ds.get_partition_paths()
 
     df_train = pd.read_csv(train_csv, header=None)
     assert df_train.shape == (30, 2) and df_train[1].notna().all()
@@ -114,7 +121,7 @@ def test_partition_paths_with_preprocess_func(tmp_path):
     _write_csv(tmp_path / "IMDB" / "IMDB_test.csv", [["Bad", 0]], header=["sentence", "label"])
     ds = DSManager(DS.IMDB.value, cache_dir=tmp_path)
 
-    train_csv, test_csv, val_csv = ds.get_partition_paths(upper_cleaner, preprocess_ncore=1)
+    train_csv, val_csv, test_csv = ds.get_partition_paths(upper_cleaner, preprocess_ncore=1)
     assert val_csv is None
     assert os.path.dirname(train_csv) == str(tmp_path / "preprocessed" / "IMDB")
     assert pd.read_csv(train_csv).values.tolist() == [["GOOD", 1]]
@@ -124,11 +131,18 @@ def test_partition_paths_with_preprocess_func(tmp_path):
     assert not os.path.exists(train_csv) and os.path.exists(tmp_path / "IMDB" / "IMDB_train.csv")
 
 
+needs_parquet = pytest.mark.skipif(
+    importlib.util.find_spec("pyarrow") is None, reason="pyarrow (nlplay[hf]) is not installed"
+)
+
+
 def _fake_hub(monkeypatch, splits):
     """Serve the given {split: DataFrame} as the parquet files of every Hub repo."""
-    def list_repo_files(self, repo, repo_type, revision):
-        assert repo_type == "dataset" and revision == "refs/convert/parquet"
-        return [f"{config}/{split}/0000.parquet" for config in ("default", "plain_text") for split in splits]
+    class FakeHfApi:
+        def list_repo_files(self, repo, repo_type, revision):
+            # the commit of refs/convert/parquet pinned in the config
+            assert repo_type == "dataset" and re.fullmatch(r"[0-9a-f]{40}", revision)
+            return [f"{config}/{split}/0000.parquet" for config in ("default", "plain_text") for split in splits]
 
     def download(repo, file, repo_type, revision, local_dir):
         path = Path(local_dir) / file
@@ -136,17 +150,18 @@ def _fake_hub(monkeypatch, splits):
         splits[file.split("/")[1]].to_parquet(path)
         return str(path)
 
-    monkeypatch.setattr("nlplay.data.cache.HfApi.list_repo_files", list_repo_files)
-    monkeypatch.setattr("nlplay.data.cache.hf_hub_download", download)
+    # huggingface_hub is imported lazily (nlplay[hf] extra): patch the loader boundary.
+    monkeypatch.setattr("nlplay.data.cache._huggingface_hub", lambda: (FakeHfApi, download))
 
 
+@needs_parquet
 def test_hf_download_writes_the_zhang_layout(tmp_path, monkeypatch):
     rows = {
         "train": pd.DataFrame({"text": ["Wall St.\\nnews", "Goal!"], "label": [2, 1]}),
         "test": pd.DataFrame({"text": ["Rover"], "label": [3]}),
     }
     _fake_hub(monkeypatch, rows)
-    train_csv, test_csv, val_csv = DSManager(DS.AG_NEWS.value, cache_dir=tmp_path).get_partition_paths()
+    train_csv, val_csv, test_csv = DSManager(DS.AG_NEWS.value, cache_dir=tmp_path).get_partition_paths()
 
     assert val_csv is None
     assert pd.read_csv(train_csv, header=None).values.tolist() == [[2, "Wall St. news"], [1, "Goal!"]]
@@ -155,6 +170,7 @@ def test_hf_download_writes_the_zhang_layout(tmp_path, monkeypatch):
     assert not list((tmp_path / "AG_NEWS").glob("tmp*"))
 
 
+@needs_parquet
 def test_hf_download_maps_string_labels_to_the_config_order(tmp_path, monkeypatch):
     rows = {split: pd.DataFrame({"text": ["Why ?", "Who ?"], "label_coarse_original": ["DESC", "HUM"]})
             for split in ("train", "test")}
@@ -165,6 +181,7 @@ def test_hf_download_maps_string_labels_to_the_config_order(tmp_path, monkeypatc
     assert list(pd.read_csv(tmp_path / "TREC_6" / "TREC6_labels.csv")["label"]) == ["DESC", "ENTY", "ABBR", "HUM", "NUM", "LOC"]
 
 
+@needs_parquet
 def test_hf_pair_dataset_drops_unlabelled_pairs_and_cleans_both_sentences(tmp_path, monkeypatch):
     rows = {
         split: pd.DataFrame({"premise": ["A dog runs", "A cat"], "hypothesis": ["An animal moves", "?"], "label": [0, -1]})
@@ -172,7 +189,7 @@ def test_hf_pair_dataset_drops_unlabelled_pairs_and_cleans_both_sentences(tmp_pa
     }
     _fake_hub(monkeypatch, rows)
     ds = DSManager(DS.SNLI.value, cache_dir=tmp_path)
-    val_csv = ds.get_partition_paths()[2]
+    val_csv = ds.get_partition_paths().val
 
     df = pd.read_csv(val_csv)
     assert list(df.columns) == ["label", "premise", "hypothesis"]
@@ -181,6 +198,7 @@ def test_hf_pair_dataset_drops_unlabelled_pairs_and_cleans_both_sentences(tmp_pa
     assert cleaned.values.tolist() == [[0, "A DOG RUNS", "AN ANIMAL MOVES"]]
 
 
+@needs_parquet
 def test_hf_download_reports_a_missing_split(tmp_path, monkeypatch):
     _fake_hub(monkeypatch, {"train": pd.DataFrame({"text": ["x"], "label": [0]})})
     with pytest.raises(FileNotFoundError, match="test"):
@@ -188,14 +206,24 @@ def test_hf_download_reports_a_missing_split(tmp_path, monkeypatch):
     assert not (tmp_path / "AG_NEWS" / "train.csv").exists()
 
 
+def test_hf_download_names_the_extra_when_pyarrow_is_missing(tmp_path, monkeypatch):
+    _fake_hub(monkeypatch, {})
+    real_find_spec = importlib.util.find_spec
+    monkeypatch.setattr(
+        importlib.util, "find_spec",
+        lambda name, *args: None if name in ("pyarrow", "fastparquet") else real_find_spec(name, *args),
+    )
+    with pytest.raises(ImportError, match=r"nlplay\[hf\]"):
+        DSManager(DS.AG_NEWS.value, cache_dir=tmp_path).get_partition_paths()
+
 @pytest.mark.parametrize("archive_state", ["missing", "corrupt", "complete"])
 def test_ds_manager_repairs_missing_validation_partition(tmp_path, monkeypatch, archive_state):
     manager = DSManager(DS.SST2.value, cache_dir=tmp_path / "cache")
     # The former Google Drive archive stays available with type_url gdrive
     manager.cfg["datasets"][DS.SST2.value]["type_url"] = "gdrive"
     info = manager._get_ds_info()
-    outputs = [Path(info[f"{split}_file_path"]) for split in ("train", "test", "val")]
-    for path in outputs[:2]:
+    outputs = [Path(info[f"{split}_file_path"]) for split in ("train", "val", "test")]
+    for path in (outputs[0], outputs[2]):
         _write_csv(path, [["old", 0]], header=["text", "label"])
 
     source = tmp_path / "source.tar.gz"
@@ -219,7 +247,7 @@ def test_ds_manager_repairs_missing_validation_partition(tmp_path, monkeypatch, 
     assert manager.get_partition_paths() == tuple(map(str, outputs))
     assert manager.get_partition_paths() == tuple(map(str, outputs))
     assert downloads == ([] if archive_state == "complete" else [info["dl_url"]])
-    assert pd.read_csv(outputs[2]).values.tolist() == [[outputs[2].stem, 1]]
+    assert pd.read_csv(outputs[1]).values.tolist() == [[outputs[1].stem, 1]]
     assert not cached.exists()
 
 
@@ -353,3 +381,52 @@ def test_cache_manager_size_and_clear(tmp_path):
     with pytest.raises(ValueError, match="outside"):
         cm.clear("../*")
     assert CacheManager(tmp_path / "missing").size().empty
+
+
+def test_language_specific_fasttext_vectors_need_a_language_code(tmp_path):
+    with pytest.raises(ValueError, match="ft_language_code"):
+        WordVectorsManager(WV.FASTTEXT_XXWIKI_300.value, cache_dir=str(tmp_path))
+    assert WordVectorsManager(WV.FASTTEXT_XXWIKI_300.value, ft_language_code="FR",
+                              cache_dir=str(tmp_path)).ft_language_code == "fr"
+
+
+def test_enums_and_config_list_the_same_datasets_and_vectors():
+    config = read_config(CONFIG_FILE)
+    assert {ds.value for ds in DS} == set(config["datasets"])
+    assert {wv.value for wv in WV} == set(config["pretrained_vectors"])
+
+
+def test_cache_folder_follows_the_environment_variable(tmp_path, monkeypatch):
+    monkeypatch.setenv(CACHE_DIR_ENV, str(tmp_path / "env_cache"))
+    assert get_cache_folder() == tmp_path / "env_cache"
+    assert get_cache_folder(cache_dir=tmp_path / "explicit") == tmp_path / "explicit"
+    assert DSManager(DS.IMDB.value)._get_data_folder() == tmp_path / "env_cache"
+    monkeypatch.delenv(CACHE_DIR_ENV)
+    assert get_cache_folder() == Path.home() / "nlplay_data_cache"
+
+
+def test_hub_datasets_are_pinned_to_a_commit():
+    for name, info in read_config(CONFIG_FILE)["datasets"].items():
+        if "hf" in info:
+            assert re.fullmatch(r"[0-9a-f]{40}", str(info["hf"].get("revision"))), name
+
+
+@pytest.mark.parametrize("matches", [True, False])
+def test_downloads_are_checked_against_their_sha256(tmp_path, monkeypatch, matches):
+    content = "word 0.1 0.2\n"
+    manager = WordVectorsManager(WV.FASTTEXT_SIMPLEWIKI_300.value, cache_dir=tmp_path)
+    expected = hashlib.sha256(content.encode() if matches else b"other").hexdigest()
+    manager.cfg["pretrained_vectors"][WV.FASTTEXT_SIMPLEWIKI_300.value]["sha256"] = expected
+
+    def download(url, destination):
+        destination.write_text(content, encoding="utf8")
+        return len(content)
+
+    monkeypatch.setattr("nlplay.data.cache.download_from_url", download)
+    if matches:
+        manager._download()
+        assert manager.get_wv_info()["is_downloaded"]
+    else:
+        with pytest.raises(RuntimeError, match="Checksum mismatch"):
+            manager._download()
+        assert not manager.get_wv_info()["is_downloaded"]

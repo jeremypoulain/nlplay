@@ -3,6 +3,7 @@ import gzip
 import hashlib
 import inspect
 import importlib.metadata
+import importlib.util
 import json
 import logging
 import os
@@ -16,18 +17,32 @@ from tempfile import TemporaryDirectory
 
 import numpy as np
 import pandas as pd
-from huggingface_hub import HfApi, hf_hub_download
 
+from nlplay.data.partitions import Partitions
 from nlplay.features import text_expressions
 from nlplay.utils import utils
 from nlplay.utils.parlib import parallelApply
 from nlplay.utils.utils import download_file_from_google_drive, download_from_url
+
+logger = logging.getLogger(__name__)
 
 CONFIG_FILE = os.path.join(Path(os.path.abspath(__file__)).parent.parent, "config", "cache_config.yml")
 PREPROCESSED_FOLDER = "preprocessed"
 
 
 _ARCHIVE_SUFFIXES = {".gz", ".zip", ".tar"}
+
+
+def _huggingface_hub():
+    # huggingface_hub is optional (the nlplay[hf] extra): importing this module must not require it,
+    # only the Hub-backed dataset downloads do (see nlplay.experiments.tuning._optuna, same pattern).
+    try:
+        from huggingface_hub import HfApi, hf_hub_download
+    except ImportError as error:
+        raise ImportError(
+            'Downloading datasets from the Hugging Face Hub requires huggingface_hub: pip install "nlplay[hf]"'
+        ) from error
+    return HfApi, hf_hub_download
 
 
 def _nonempty_file(path):
@@ -51,7 +66,23 @@ def _download_cache_file(info, destination):
         else:
             download_from_url(info["dl_url"], partial)
         _require_cache_files([partial], info["dl_url"])
+        expected = info.get("sha256")
+        if expected:
+            digest = _sha256(partial)
+            if digest != expected.lower():
+                raise RuntimeError(
+                    f"Checksum mismatch for {info['dl_url']}: sha256 {digest}, expected {expected}. The download is "
+                    "corrupted or the file changed upstream, it was not cached."
+                )
         os.replace(partial, destination)
+
+
+def _sha256(path, chunk_size=1 << 20):
+    digest = hashlib.sha256()
+    with open(path, "rb") as file:
+        for chunk in iter(lambda: file.read(chunk_size), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
 
 
 def _extract_archive(archive, folder):
@@ -79,7 +110,7 @@ def _prepare_archive(info, archive, staging, force_dl, required_names=()):
         except (tarfile.TarError, zipfile.BadZipFile, gzip.BadGzipFile, zlib.error, EOFError, FileNotFoundError):
             for path in staging.iterdir():
                 path.unlink()
-            logging.info("Cached archive is incomplete or invalid, downloading it again: %s", archive)
+            logger.info("Cached archive is incomplete or invalid, downloading it again: %s", archive)
     _download_cache_file(info, archive)
     _extract_archive(archive, staging)
     _require_cache_files(required, archive)
@@ -131,14 +162,19 @@ class WordVectorsManager(object):
     """
     Class to automatically download & send back a Glove/Fasttext/... pretrained vectors text file
     """
-    def __init__(self, model_name=WV.FASTTEXT_ENWIKI_300.value, ft_language_code="da", cache_dir=None):
+    def __init__(self, model_name=WV.FASTTEXT_ENWIKI_300.value, ft_language_code=None, cache_dir=None):
+        """
+        :param ft_language_code: Wikipedia language code of FASTTEXT_XXWIKI_300 (e.g. "fr"), required by it and
+            ignored by the other vectors.
+        """
+        if model_name == WV.FASTTEXT_XXWIKI_300.value and not ft_language_code:
+            raise ValueError('FASTTEXT_XXWIKI_300 needs ft_language_code, the Wikipedia language code, e.g. "fr"')
         self.model_name = model_name
-        self.ft_language_code = ft_language_code.lower()
+        self.ft_language_code = ft_language_code.lower() if ft_language_code else None
         self.module_folder = Path(os.path.abspath(__file__)).parent.parent
         self.config_file = CONFIG_FILE
         self.cfg = utils.read_config(self.config_file)
         self.cache_dir = cache_dir
-        logging.getLogger(__name__)
 
     def get_wv_path(self):
         info = self.get_wv_info()
@@ -199,6 +235,9 @@ class WordVectorsManager(object):
             "dl_url": dl_url,
             "dl_src": dl_src,
             "dl_size": dl_size,
+            # optional sha256 of the downloaded file, checked before it is cached (not for the templated
+            # FASTTEXT_XXWIKI_300, whose file depends on the language)
+            "sha256": None if self.model_name == WV.FASTTEXT_XXWIKI_300.value else model_config.get("sha256"),
             "wv_file_name": wv_file_name,
             "wv_folder": wv_folder,
             "wv_file_path": wv_file_path,
@@ -252,11 +291,11 @@ class DSManager(object):
         self.config_file = CONFIG_FILE
         self.cfg = utils.read_config(self.config_file)
         self.cache_dir = cache_dir
-        logging.getLogger(__name__)
 
     def get_partition_paths(self, preprocess_func=None, preprocess_ncore=3, force_rebuild=False):
         """
-        Return the train/test/val csv paths, downloading the dataset if needed.
+        Return the Partitions(train, val, test) csv paths, downloading the dataset if needed; val is None
+        for the datasets without a validation partition.
         With a preprocess_func, the text column of each partition is cleaned once and
         the cleaned csv files, cached under the preprocessed folder, are returned instead.
         """
@@ -264,7 +303,7 @@ class DSManager(object):
         if ds_nfo["is_downloaded"] is False:
             self._download()
 
-        paths = [ds_nfo["train_file_path"], ds_nfo["test_file_path"], ds_nfo["val_file_path"]]
+        paths = [ds_nfo["train_file_path"], ds_nfo["val_file_path"], ds_nfo["test_file_path"]]
         if preprocess_func is not None:
             paths = [
                 None
@@ -281,8 +320,7 @@ class DSManager(object):
                 for path in paths
             ]
 
-        train_file, test_file, val_file = paths
-        return train_file, test_file, val_file
+        return Partitions(*paths)
 
     def _get_preprocessed_folder(self):
         return os.path.join(self._get_data_folder(), PREPROCESSED_FOLDER, self.dataset_name)
@@ -348,6 +386,7 @@ class DSManager(object):
             ),
             "dl_url": url,
             "dl_src": src,
+            "sha256": ds_cfg.get("sha256"),  # optional, checked before the downloaded file is cached
             "dl_filename": dl_fname,
             "dl_size": fsize,
             "dl_name": filename,
@@ -426,8 +465,8 @@ class DSManager(object):
             DS.YELP_FULL.value,
             DS.YELP_POLARITY.value,
         ]:
-            logging.info("Reformating dataset : {}...".format(dataset_name))
-            logging.info("Aggregating text columns all-together...")
+            logger.info("Reformating dataset : {}...".format(dataset_name))
+            logger.info("Aggregating text columns all-together...")
             df_train = pd.read_csv(nfo["train_file_path"], header=nfo["header"])
             df_test = pd.read_csv(nfo["test_file_path"], header=nfo["header"])
 
@@ -463,7 +502,7 @@ class DSManager(object):
                 index=False,
             )
 
-            logging.info("Aggregation of text columns completed!")
+            logger.info("Aggregation of text columns completed!")
 
 
 def _join_text_columns(df, cols, unescape_newlines=True):
@@ -484,7 +523,7 @@ def _join_text_columns(df, cols, unescape_newlines=True):
 
 
 _HF_PARQUET_REVISION = "refs/convert/parquet"
-_PARTITIONS = (("train", "train_file_name"), ("test", "test_file_name"), ("val", "val_file_name"))
+_PARTITIONS = (("train", "train_file_name"), ("val", "val_file_name"), ("test", "test_file_name"))
 
 
 def _read_hf_split(hf, split, download_dir):
@@ -492,12 +531,16 @@ def _read_hf_split(hf, split, download_dir):
     Read one split of a Hugging Face Hub dataset: the parquet files the Hub converts every
     dataset to, or the raw files listed under hf["files"] for the repos without that conversion.
     """
+    HfApi, hf_hub_download = _huggingface_hub()
     repo = hf["repo"]
     if "files" in hf:
         revision = hf.get("revision", "main")
         files = [hf["files"][split]]
     else:
         revision = hf.get("revision", _HF_PARQUET_REVISION)
+        if importlib.util.find_spec("pyarrow") is None and importlib.util.find_spec("fastparquet") is None:
+            # Checked before any download: pandas' own error does not name the extra to install
+            raise ImportError(f'Reading the parquet files of {repo} requires pyarrow: pip install "nlplay[hf]"')
         prefix = f"{hf.get('config', 'default')}/{split}/"
         repo_files = HfApi().list_repo_files(repo, repo_type="dataset", revision=revision)
         files = sorted(f for f in repo_files if f.startswith(prefix) and f.endswith(".parquet"))
@@ -556,7 +599,7 @@ def _build_hf_dataset(info, folder):
         for partition, file_key in _PARTITIONS:
             if not info[file_key]:
                 continue
-            logging.info("Downloading %s %s from the Hugging Face Hub (%s)...", info["dataset_name"], partition, hf["repo"])
+            logger.info("Downloading %s %s from the Hugging Face Hub (%s)...", info["dataset_name"], partition, hf["repo"])
             df = _read_hf_split(hf, hf["splits"][partition], download_dir)
             out = {"label": _hf_labels(df[hf["label"]], label_names)}
             unescape = hf.get("unescape_newlines", False)
@@ -566,7 +609,7 @@ def _build_hf_dataset(info, folder):
             out = pd.DataFrame(out)
             dropped = int((out["label"] < 0).sum())
             if dropped:
-                logging.info("Dropping %d %s rows without a valid label", dropped, partition)
+                logger.info("Dropping %d %s rows without a valid label", dropped, partition)
                 out = out[out["label"] >= 0]
             out = out[order]
             out.columns = names
@@ -575,9 +618,18 @@ def _build_hf_dataset(info, folder):
         _write_label_file(folder / info["label_file_name"], label_names, info["header"])
 
 
+CACHE_DIR_ENV = "NLPLAY_CACHE_DIR"
+
+
 def get_cache_folder(cfg=None, cache_dir=None):
+    """
+    Data cache folder: cache_dir when given, else the NLPLAY_CACHE_DIR environment variable when set, else
+    data_cache_path of cache_config.yml (~/nlplay_data_cache).
+    """
     if cache_dir is not None:
         return Path(cache_dir)
+    if os.environ.get(CACHE_DIR_ENV):
+        return Path(os.environ[CACHE_DIR_ENV]).expanduser()
     if cfg is None:
         cfg = utils.read_config(CONFIG_FILE)
     data_cache_path = str(cfg["data_cache_path"])
@@ -670,10 +722,10 @@ def preprocess_csv(
     meta_file = out_file + ".json"
 
     if os.path.exists(out_file) and os.path.exists(meta_file) and not force_rebuild:
-        logging.info("Loading preprocessed data : {}".format(out_file))
+        logger.info("Loading preprocessed data : {}".format(out_file))
         return out_file
 
-    logging.info("Preprocessing {} with {}...".format(csv_file, func_name))
+    logger.info("Preprocessing {} with {}...".format(csv_file, func_name))
     os.makedirs(cache_dir, exist_ok=True)
     # Only the stale copy of this very source and function is dropped, other
     # preprocessing functions keep their own cached files
@@ -702,7 +754,7 @@ def preprocess_csv(
     )
     # The metadata is written last, it marks the csv file as complete
     _atomic_write(meta_file, lambda path: Path(path).write_text(json.dumps(meta, indent=2), encoding="utf8"))
-    logging.info("Preprocessed data cached : {}".format(out_file))
+    logger.info("Preprocessed data cached : {}".format(out_file))
     return out_file
 
 
@@ -743,7 +795,7 @@ def _read_vec_lines(vec_file):
 
 
 def _convert_word_vectors(vec_file, npy_file, vocab_file, meta_file, source, chunk_size):
-    logging.info("Converting pretrained vectors to binary format : {}...".format(vec_file))
+    logger.info("Converting pretrained vectors to binary format : {}...".format(vec_file))
     # A leftover metadata file would validate a half-written conversion
     if os.path.exists(meta_file):
         os.remove(meta_file)
@@ -821,7 +873,7 @@ def _convert_word_vectors(vec_file, npy_file, vocab_file, meta_file, source, chu
         "".join(w + "\n" for w in words), encoding="utf8", newline=""))
     # The metadata is written last, it marks the conversion as complete
     _atomic_write(meta_file, lambda path: Path(path).write_text(json.dumps(meta, indent=2), encoding="utf8"))
-    logging.info("Conversion completed : {} vectors of dimension {}".format(len(words), dim))
+    logger.info("Conversion completed : {} vectors of dimension {}".format(len(words), dim))
     return meta
 
 
@@ -852,11 +904,12 @@ class CacheManager(object):
                     entry = rel.parts[0]
                 rows.append((entry, path.stat().st_size))
 
-        df = pd.DataFrame(rows, columns=["entry", "size"])
+        # Typed column: an empty cache gives an object column on pandas 2, which round() rejects
+        df = pd.DataFrame(rows, columns=["entry", "size"]).astype({"size": "int64"})
         df = df.groupby("entry", as_index=False).agg(files=("size", "count"), size=("size", "sum"))
         df["size_mb"] = (df["size"] / 1024 ** 2).round(1)
         df = df.sort_values("size", ascending=False, ignore_index=True).drop(columns="size")
-        logging.info(
+        logger.info(
             "Data cache {} : {:.1f} MB in {} files".format(self.cache_dir, df["size_mb"].sum(), df["files"].sum())
         )
         return df
@@ -882,7 +935,7 @@ class CacheManager(object):
                     matches.append(match)
 
         for match in matches:
-            logging.info("{}Removing {}".format("[dry run] " if dry_run else "", match))
+            logger.info("{}Removing {}".format("[dry run] " if dry_run else "", match))
             if dry_run:
                 continue
             if match.is_dir():
