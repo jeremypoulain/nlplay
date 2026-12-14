@@ -37,7 +37,8 @@ class Lookahead(torch.optim.Optimizer):
         self.slow_weights = [p.detach().clone() for p in self._params()]
         # Optimizer plumbing (defaults and step / state_dict hooks) without calling
         # Optimizer.__init__, which would take over param_groups and state from the base.
-        self.defaults = dict(alpha=alpha, k=k)
+        # The base defaults (momentum, betas...) are visible to schedulers such as CyclicLR and OneCycleLR
+        self.defaults = {**getattr(base_optimizer, "defaults", {}), "alpha": alpha, "k": k}
         self._optimizer_step_pre_hooks = OrderedDict()
         self._optimizer_step_post_hooks = OrderedDict()
         self._optimizer_state_dict_pre_hooks = OrderedDict()
@@ -49,13 +50,19 @@ class Lookahead(torch.optim.Optimizer):
             self._patch_step_function()
 
     def __getstate__(self):
-        # The Optimizer default would keep only defaults/state/param_groups and lose the wrapper.
-        return dict(self.__dict__)
+        # The Optimizer default would keep only defaults/state/param_groups and lose the wrapper. An lr
+        # scheduler installs an instance-level step closure bound to this object: a copy must not keep it,
+        # or stepping the copy would step the original
+        state = dict(self.__dict__)
+        state.pop("step", None)
+        return state
 
     def __setstate__(self, state):
         self.__dict__.update(state)
         # Objects pickled while Lookahead was a plain class carry no Optimizer plumbing.
-        self.__dict__.setdefault("defaults", dict(alpha=getattr(self, "alpha", 0.5), k=getattr(self, "k", 6)))
+        self.__dict__.setdefault("defaults", {
+            **getattr(self.base_optimizer, "defaults", {}), "alpha": getattr(self, "alpha", 0.5), "k": getattr(self, "k", 6),
+        })
         for hook_name in (
             "_optimizer_step_pre_hooks", "_optimizer_step_post_hooks", "_optimizer_state_dict_pre_hooks",
             "_optimizer_state_dict_post_hooks", "_optimizer_load_state_dict_pre_hooks",
