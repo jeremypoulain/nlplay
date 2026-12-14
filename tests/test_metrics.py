@@ -167,3 +167,18 @@ def test_evaluate_reorders_the_probability_columns_to_the_requested_labels():
     assert results["roc_auc"] == pytest.approx(1.0)
     assert results["log_loss"] == pytest.approx(-math.log(0.9))
     assert results["confusion_matrix"].tolist() == [[1, 0], [0, 1]]
+
+
+@pytest.mark.parametrize("labels", [[1.0, 0.0], np.array([1, 0])])
+def test_evaluate_accepts_integral_label_values(labels):
+    logits = torch.log(torch.tensor([[0.9, 0.1], [0.1, 0.9]]))
+    loader = DataLoader(TensorDataset(logits, torch.tensor([0, 1])), batch_size=2)
+    assert evaluate(nn.Identity(), loader, "cpu", labels=labels)["roc_auc"] == pytest.approx(1.0)
+
+
+@pytest.mark.parametrize("labels", [[True, False], [0.5, 1.0], [0, 2], ["a", "b"]])
+def test_evaluate_rejects_labels_that_are_not_class_indices(labels):
+    logits = torch.zeros(2, 2)
+    loader = DataLoader(TensorDataset(logits, torch.tensor([0, 1])), batch_size=2)
+    with pytest.raises(ValueError, match="class indices"):
+        evaluate(nn.Identity(), loader, "cpu", labels=labels)

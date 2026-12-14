@@ -169,8 +169,15 @@ def evaluate(model, data_loader, device, labels=None) -> dict:
     """compute_metrics of the model predictions on a data loader."""
     y_true, y_pred, y_prob = predict(model, data_loader, device)
     if labels is not None:
-        # predict gives the columns in class index order, compute_metrics expects them in the labels order
-        y_prob = np.asarray(y_prob)[:, list(labels)]
+        # predict gives the columns in class index order, compute_metrics expects them in the labels order.
+        # The labels are class indices of the model outputs, integral floats such as 1.0 included
+        columns = np.asarray(labels)
+        valid = (columns.ndim == 1 and columns.dtype != bool and np.issubdtype(columns.dtype, np.number)
+                 and np.all(columns == np.round(columns))
+                 and np.all((columns >= 0) & (columns < np.shape(y_prob)[1])))
+        if not valid:
+            raise ValueError(f"labels must be class indices of the model outputs, got {list(labels)!r}")
+        y_prob = np.asarray(y_prob)[:, columns.astype(np.int64)]
     return compute_metrics(y_true, y_pred, y_prob, labels=labels)
 
 
