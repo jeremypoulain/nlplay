@@ -30,7 +30,10 @@ def as_logits(out: torch.Tensor) -> torch.Tensor:
     sigmoid(z)). Otherwise the outputs are raw scores or log probabilities (e.g. hierarchical softmax), log
     probabilities being logits too, as the softmax of log probabilities is the probabilities themselves.
     """
-    out = out.float()
+    # float16 / bfloat16 are upcast to float32, but float64 keeps its precision: scores differing below
+    # float32 resolution must not collapse to a tie that argmax resolves to the wrong class
+    if out.dtype != torch.float64:
+        out = out.float()
     if out.dim() == 1 or out.size(1) == 1:
         z = out.reshape(-1, 1)
         return torch.cat([torch.zeros_like(z), z], dim=1)
@@ -133,12 +136,23 @@ def compute_metrics(y_true, y_pred, y_prob=None, labels=None) -> dict:
 
     results["roc_auc"] = results["log_loss"] = None
     if y_prob is not None and len(labels) > 1:
-        results["log_loss"] = skm.log_loss(y_true, y_prob, labels=labels)
+        # sklearn interprets the probability columns in sorted (lexicographic / numeric) label order, while
+        # y_prob follows the requested labels order: reorder the columns, and take the binary positive class
+        # from the reordered columns, for log loss and AUC only (the confusion matrix keeps the request)
+        try:
+            _, first = np.unique(np.asarray(labels), return_index=True)
+            order = first if len(first) == len(labels) else np.arange(len(labels))
+        except Exception:
+            order = np.arange(len(labels))
+        sklearn_labels = [labels[i] for i in order]
+        sklearn_prob = np.asarray(y_prob)[:, order]
+        results["log_loss"] = skm.log_loss(y_true, sklearn_prob, labels=sklearn_labels)
         if len(np.unique(y_true)) == len(labels):
             if len(labels) == 2:
-                results["roc_auc"] = skm.roc_auc_score(y_true, y_prob[:, 1])
+                results["roc_auc"] = skm.roc_auc_score(y_true, sklearn_prob[:, 1])
             else:
-                results["roc_auc"] = skm.roc_auc_score(y_true, y_prob, multi_class="ovr", labels=labels)
+                results["roc_auc"] = skm.roc_auc_score(y_true, sklearn_prob, multi_class="ovr",
+                                                       labels=sklearn_labels)
 
     p, r, f, support = skm.precision_recall_fscore_support(
         y_true, y_pred, labels=labels, average=None, zero_division=0

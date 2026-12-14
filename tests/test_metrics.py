@@ -1,3 +1,5 @@
+import math
+
 import numpy as np
 import pytest
 import torch
@@ -86,6 +88,28 @@ def test_tuple_inputs_are_passed_positionally():
     dl = [((x, offsets), torch.tensor([1, 1]))]
     assert compute_accuracy(TwoInputs(), dl, "cpu") == pytest.approx(1.0)
     assert evaluate(TwoInputs(), dl, "cpu")["accuracy"] == pytest.approx(1.0)
+
+
+def test_float64_scores_keep_their_order_when_selecting_a_class():
+    # 1.0 + 2**-30 collapses to 1.0 in float32: the float64 difference must survive argmax
+    outputs = torch.tensor([[1.0, 1.0 + 2**-30]], dtype=torch.float64)
+    dl = _loader(outputs, [1], batch_size=1)
+    _, y_pred, _ = predict(_Fixed(), dl, "cpu")
+    assert y_pred.tolist() == [1]
+    assert float(compute_accuracy(_Fixed(), dl, "cpu")) == pytest.approx(1.0)
+
+
+def test_probability_columns_follow_sklearn_label_order():
+    # y_prob columns are [pos, neg] as requested, sklearn expects its lexicographic [neg, pos] order
+    y_true = np.array(["pos", "neg"])
+    y_prob = np.array([[0.9, 0.1], [0.1, 0.9]])
+    results = compute_metrics(y_true, y_true, y_prob, labels=["pos", "neg"])
+    assert results["log_loss"] == pytest.approx(-math.log(0.9))
+    assert results["roc_auc"] == pytest.approx(1.0)
+    assert results["accuracy"] == pytest.approx(1.0)
+    # the confusion matrix keeps the requested order: rows targets [pos, neg], one error each way here
+    asymmetric = compute_metrics(y_true, np.array(["pos", "pos"]), y_prob, labels=["pos", "neg"])
+    assert asymmetric["confusion_matrix"].tolist() == [[1, 0], [1, 0]]
 
 
 def test_compute_accuracy_agrees_with_evaluate():

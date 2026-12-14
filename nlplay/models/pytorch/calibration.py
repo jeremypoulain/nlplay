@@ -26,6 +26,21 @@ from nlplay.utils.plotting import INK_SECONDARY, SERIES_COLORS, SURFACE, percent
 logger = logging.getLogger(__name__)
 
 
+def _integer_targets(targets: torch.Tensor, n_classes: int) -> torch.Tensor:
+    """Class indices of targets: integral floats such as a binary classifier's 0.0 / 1.0 become long indices.
+
+    Fractional targets are rejected instead of being truncated, and indices must name a logit column.
+    """
+    targets = targets.reshape(-1)
+    if targets.dtype.is_floating_point:
+        if not torch.isfinite(targets).all() or not (targets == targets.round()).all():
+            raise ValueError("target classes must be whole numbers (0.0 and 1.0 are accepted), got fractional values")
+    targets = targets.long()
+    if len(targets) and (int(targets.min()) < 0 or int(targets.max()) >= n_classes):
+        raise ValueError(f"target class indices must be in [0, {n_classes}), got values outside that range")
+    return targets
+
+
 class TemperatureScaler(nn.Module):
     """Divides logits by a temperature fitted by fit(), 1 (no change) until then."""
 
@@ -52,6 +67,7 @@ class TemperatureScaler(nn.Module):
         targets = targets.reshape(-1).to(logits.device)
         if not len(logits) or len(targets) != len(logits):
             raise ValueError("Temperature scaling requires matching, nonempty logits and targets")
+        targets = _integer_targets(targets, logits.shape[1])
         if not torch.isfinite(logits).all():
             raise ValueError("Temperature scaling requires finite logits")
         optimizer = torch.optim.LBFGS(
@@ -126,6 +142,7 @@ class SMARTScaler(nn.Module):
         targets = targets.reshape(-1).to(logits.device)
         if not len(logits) or len(targets) != len(logits):
             raise ValueError("SMART requires matching, nonempty logits and targets")
+        targets = _integer_targets(targets, logits.shape[1])
         if not torch.isfinite(logits).all():
             raise ValueError("SMART requires finite logits")
         margins = self._margins(logits)
@@ -197,6 +214,12 @@ def _class_indices(y_true, classes=None) -> np.ndarray:
     """Target class indices, from the labels of classes (e.g. classes_ of a scikit-learn model) if given."""
     y_true = np.asarray(y_true).reshape(-1)
     if classes is None:
+        if np.issubdtype(y_true.dtype, np.floating):
+            # A binary classifier's float 0.0 / 1.0 targets are class indices once whole; fractional ones are not
+            if not np.isfinite(y_true).all() or not (y_true == np.round(y_true)).all():
+                raise ValueError("y_true has to contain class indices (whole numbers, fractional values are "
+                                 "rejected), or give the classes labels of the columns")
+            return y_true.astype(np.int64)
         if not np.issubdtype(y_true.dtype, np.integer):
             raise ValueError("y_true has to contain class indices, or give the classes labels of the columns")
         return y_true
@@ -274,10 +297,20 @@ def calibration_metrics(y_true, y_prob, n_bins: int = 15, classes=None) -> dict:
     """
     y_true = _class_indices(y_true, classes)
     y_prob = np.asarray(y_prob, dtype=np.float64)
+    if y_prob.ndim != 2:
+        raise ValueError(f"y_prob must be a 2-D array of class probabilities, got shape {y_prob.shape}")
     n, n_classes = y_prob.shape
+    if len(y_true) != n:
+        raise ValueError(f"calibration_metrics requires exactly {n} targets, one per probability row, "
+                         f"got {len(y_true)}")
+    if n and (y_true.min() < 0 or y_true.max() >= n_classes):
+        raise ValueError(f"target class indices must be in [0, {n_classes}), values out of range are invalid")
     confidences, predictions = y_prob.max(axis=1), y_prob.argmax(axis=1)
     correct = (predictions == y_true).astype(np.float64)
-    one_hot = np.eye(n_classes)[y_true]
+    # Only the (n, n_classes) one-hot actually needed, never a square identity indexed by the targets
+    one_hot = np.zeros((n, n_classes), dtype=np.float64)
+    if n:
+        one_hot[np.arange(n), y_true] = 1.0
 
     ece, mce, bins = _binned_calibration_error(confidences, correct, n_bins, adaptive=False)
     adaptive_ece, _, _ = _binned_calibration_error(confidences, correct, n_bins, adaptive=True)

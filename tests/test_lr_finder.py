@@ -1,5 +1,4 @@
 import logging
-import math
 import os
 import random
 
@@ -35,6 +34,25 @@ class TinyModel(nn.Module):
 
 def state_copy(module):
     return {k: v.detach().clone() for k, v in module.state_dict().items()}
+
+
+class _CustomExtraState:
+    """A picklable object the weights_only loader rejects, as a module's extra state may hold."""
+
+
+class _ExtraStateModel(nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.fc = nn.Linear(2, 2)
+
+    def forward(self, x):
+        return self.fc(x)
+
+    def get_extra_state(self):
+        return _CustomExtraState()
+
+    def set_extra_state(self, state):
+        pass
 
 
 def test_lr_boundaries_and_alignment():
@@ -87,17 +105,35 @@ def test_combined_optimizer_and_training_loss_hook():
 
 
 def test_gradient_accumulation_averages_the_loss():
-    model = TinyModel()
-    opt = torch.optim.SGD(model.parameters(), lr=0.0)
-    finder = LRFinder(model, opt, nn.CrossEntropyLoss())
-    finder.range_test(make_loader(batch_size=16), start_lr=1e-9, end_lr=2e-9, num_iter=5, smooth_f=0,
-                      accumulation_steps=4)
-    # Zero output layer → every loss is log(2), whatever the accumulation
-    nn.init.zeros_(model.fc.weight), nn.init.zeros_(model.fc.bias)
-    finder = LRFinder(model, opt, nn.CrossEntropyLoss())
-    finder.range_test(make_loader(batch_size=16), start_lr=1e-9, end_lr=2e-9, num_iter=5, smooth_f=0,
-                      accumulation_steps=4)
-    assert finder.history["loss"] == pytest.approx([math.log(2)] * 5)
+    # Every batch carries a known, distinct loss (its marker): repeating or skipping a batch changes the
+    # mean, unlike a constant loss such as log(2) from a zeroed head, which any accumulation would pass.
+    class MarkerModel(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.scale = nn.Parameter(torch.tensor(0.0))
+
+        def forward(self, x):
+            marker = x[:, 0]
+            return torch.stack([marker, marker], 1) + self.scale * 0
+
+    class RecordingCriterion:
+        def __init__(self):
+            self.seen = []
+
+        def __call__(self, outputs, labels):
+            marker = float(outputs[0, 0].item())
+            self.seen.append(marker)
+            return outputs.sum() * 0 + marker
+
+    # Batch b (in dataset order, no shuffling) holds two samples marked b: losses 0, 1, 2, ...
+    x = torch.tensor([[float(i // 2), 0.0] for i in range(16)])
+    loader = DataLoader(TensorDataset(x, torch.zeros(16, dtype=torch.long)), batch_size=2, shuffle=False)
+    model = MarkerModel()
+    criterion = RecordingCriterion()
+    finder = LRFinder(model, torch.optim.SGD(model.parameters(), lr=0.0), criterion)
+    finder.range_test(loader, start_lr=1e-9, end_lr=2e-9, num_iter=2, smooth_f=0, accumulation_steps=4)
+    assert criterion.seen == [float(i) for i in range(8)]
+    assert finder.history["loss"] == pytest.approx([1.5, 5.5])  # means of (0..3) and (4..7)
 
 
 @pytest.mark.parametrize("kind", ["tuple", "dict"])
@@ -248,3 +284,120 @@ def test_set_learning_rate_warns_when_distinct_rates_are_replaced(caplog):
     with caplog.at_level(logging.WARNING):
         set_learning_rate(optimizer, 0.02)
     assert not caplog.text
+
+
+def test_set_learning_rate_rebases_one_cycle_bounds():
+    model = nn.Linear(3, 2)
+    optimizer = torch.optim.SGD(model.parameters(), lr=0.01)
+    scheduler = torch.optim.lr_scheduler.OneCycleLR(optimizer, max_lr=0.1, total_steps=10)
+    group = optimizer.param_groups[0]
+    initial_lr, min_lr = group["initial_lr"], group["min_lr"]
+    set_learning_rate(optimizer, 0.01, scheduler)
+    # every OneCycle bound scales by new peak / old peak, so stepping can never run away to the old 0.1 peak
+    assert group["max_lr"] == pytest.approx(0.01)
+    assert group["min_lr"] == pytest.approx(min_lr / 10)
+    assert group["initial_lr"] == pytest.approx(initial_lr / 10)
+    assert group["lr"] <= group["initial_lr"] * 1.01
+    seen = []
+    for _ in range(10):
+        optimizer.step()
+        scheduler.step()
+        seen.append(group["lr"])
+    assert max(seen) == pytest.approx(0.01, rel=1e-3)
+
+
+def test_file_cache_snapshot_that_weights_only_rejects_fails_before_training(tmp_path):
+    model = _ExtraStateModel()
+    optimizer = torch.optim.SGD(model.parameters(), lr=0.1)
+    before = {k: v.clone() for k, v in model.state_dict().items() if torch.is_tensor(v)}
+    loader = DataLoader(TensorDataset(torch.randn(16, 2), torch.zeros(16, dtype=torch.long)), batch_size=4)
+    with LRFinder(model, optimizer, nn.CrossEntropyLoss(), memory_cache=False,
+                  cache_dir=str(tmp_path)) as finder:
+        with pytest.raises(RuntimeError, match="memory_cache=True"):
+            finder.range_test(loader, start_lr=1e-3, end_lr=1e-2, num_iter=3)
+    for name, value in before.items():
+        torch.testing.assert_close(model.state_dict()[name], value)
+    assert optimizer.param_groups[0]["lr"] == pytest.approx(0.1)
+
+
+def test_reset_restores_optimizer_and_rng_even_when_the_model_snapshot_fails(tmp_path):
+    model = _ExtraStateModel()
+    optimizer = torch.optim.SGD(model.parameters(), lr=0.1)
+    torch.manual_seed(3)
+    expected = torch.rand(1).item()
+    torch.manual_seed(3)
+    finder = LRFinder(model, optimizer, nn.CrossEntropyLoss(), memory_cache=False, cache_dir=str(tmp_path))
+    try:
+        optimizer.param_groups[0]["lr"] = 9.0
+        with pytest.raises(Exception):
+            finder.reset()
+        assert optimizer.param_groups[0]["lr"] == pytest.approx(0.1)
+        assert torch.rand(1).item() == pytest.approx(expected)
+    finally:
+        finder.close()
+
+
+def test_zero_loss_curve_gives_no_suggestion():
+    model = nn.Linear(2, 2)
+    finder = LRFinder(model, torch.optim.SGD(model.parameters(), lr=0.1), nn.CrossEntropyLoss())
+    finder.history = {"lr": [1e-5, 1e-4, 1e-3, 1e-2, 1e-1], "loss": [0.0] * 5}
+    for method in ("min_div_10", "valley", "steepest"):
+        assert finder.suggestion(method, skip_start=0, skip_end=0) is None
+    # a positive improvement meeting the threshold is still accepted
+    finder.history = {"lr": list(np.geomspace(1e-5, 1e-1, 10)), "loss": [1.0] * 9 + [0.5]}
+    assert finder.suggestion("min_div_10") == pytest.approx(1e-2)
+
+
+def test_valley_uses_the_actual_decreasing_subsequence():
+    model = nn.Linear(2, 2)
+    finder = LRFinder(model, torch.optim.SGD(model.parameters(), lr=0.1), nn.CrossEntropyLoss())
+    losses = [10, 10, 10, 10, 10, 8, 11, 11, 7, 11, 11, 6, 11, 11, 5]
+    finder.history = {"lr": list(range(15)), "loss": losses}
+    suggested = finder.suggestion("valley")
+    # the longest decreasing subsequence is 10 (0), 8 (5), 7 (8), 6 (11), 5 (14): never a loss-11 point
+    assert suggested == 5 and losses[int(suggested)] == 8
+
+
+def test_zero_accumulation_is_rejected_before_the_scan():
+    model = TinyModel()
+    optimizer = torch.optim.SGD(model.parameters(), lr=0.1)
+    finder = LRFinder(model, optimizer, nn.CrossEntropyLoss())
+    with pytest.raises(ValueError, match="accumulation_steps"):
+        finder.range_test(make_loader(), start_lr=1e-3, end_lr=1e-2, num_iter=5, accumulation_steps=0)
+    assert optimizer.param_groups[0]["lr"] == pytest.approx(0.1)
+    assert finder.history["loss"] == []
+
+
+def test_empty_validation_loader_is_rejected():
+    model = TinyModel()
+    finder = LRFinder(model, torch.optim.SGD(model.parameters(), lr=0.1), nn.CrossEntropyLoss())
+    empty = DataLoader(TensorDataset(torch.empty(0, 6), torch.empty(0, dtype=torch.long)), batch_size=4)
+    with pytest.raises(ValueError, match="empty"):
+        finder.range_test(make_loader(n=32), val_loader=empty, start_lr=1e-3, end_lr=1e-2, num_iter=3)
+
+
+def test_loader_generator_is_preserved_across_the_range_test():
+    ds = TensorDataset(torch.randn(32, 2), torch.zeros(32, dtype=torch.long))
+    generator = torch.Generator().manual_seed(123)
+    loader = DataLoader(ds, batch_size=4, shuffle=True, generator=generator)
+    state_before = generator.get_state()
+    m = nn.Linear(2, 2)
+    finder = LRFinder(m, torch.optim.SGD(m.parameters(), lr=0.1), nn.CrossEntropyLoss())
+    finder.range_test(loader, start_lr=1e-3, end_lr=1e-2, num_iter=3)
+    assert torch.equal(generator.get_state(), state_before)
+
+
+def test_loader_iterator_failure_still_restores_rng():
+    class BadLoader:
+        def __iter__(self):
+            torch.rand(3)
+            raise RuntimeError("iter boom")
+
+    model = nn.Linear(2, 2)
+    finder = LRFinder(model, torch.optim.SGD(model.parameters(), lr=0.1), nn.CrossEntropyLoss())
+    torch.manual_seed(7)
+    expected = torch.rand(1).item()
+    torch.manual_seed(7)
+    with pytest.raises(RuntimeError, match="iter boom"):
+        finder.range_test(BadLoader(), start_lr=1e-3, end_lr=1e-2, num_iter=3)
+    assert torch.rand(1).item() == pytest.approx(expected)
