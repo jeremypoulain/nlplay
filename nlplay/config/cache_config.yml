@@ -18,8 +18,8 @@ datasets:
       url: 1yTRNOTxsyrICxDexLxAUSivpApr2OSYC
       type_url: hf
       size: 8947117
-      text_col: 0
-      lbl_col: 1
+      text_col: 1
+      lbl_col: 0
       header: 0
       train_file: 20_newsgroup_train.csv
       test_file: 20_newsgroup_test.csv
@@ -31,7 +31,7 @@ datasets:
         splits: {train: train, test: test}
         text: [text]
         label: label
-        columns: [text, target]
+        columns: [target, text]
         label_names: [alt.atheism, comp.graphics, comp.os.ms-windows.misc, comp.sys.ibm.pc.hardware,
                       comp.sys.mac.hardware, comp.windows.x, misc.forsale, rec.autos, rec.motorcycles,
                       rec.sport.baseball, rec.sport.hockey, sci.crypt, sci.electronics, sci.med, sci.space,

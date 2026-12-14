@@ -402,6 +402,18 @@ def test_explore_widget_mode_returns_the_widget(tmp_path, monkeypatch):
     assert path.is_file()
 
 
+def test_explore_widget_mode_without_path_uses_no_parquet(monkeypatch):
+    sentinel = object()
+
+    def unexpected_write(*args, **kwargs):
+        pytest.fail("widget should use its in-memory table")
+
+    monkeypatch.setattr(error_analysis, "_embedding_atlas", lambda: None)
+    monkeypatch.setattr(error_analysis, "_make_widget", lambda *args, **kwargs: sentinel)
+    monkeypatch.setattr(pd.DataFrame, "to_parquet", unexpected_write)
+    assert explore(_explore_table(), widget=True) is sentinel
+
+
 def test_launch_server_passes_the_embedding_atlas_cli_arguments(monkeypatch):
     cli = pytest.importorskip("embedding_atlas.cli")
     calls = []

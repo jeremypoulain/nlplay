@@ -6,11 +6,16 @@ import random
 import time
 import warnings
 from collections.abc import Callable
-import torch
-import numpy as np
 from datetime import datetime
 from pathlib import Path
+from uuid import uuid4
+
+import numpy as np
+import torch
+from torch.torch_version import TorchVersion
 from torch.utils.data import Dataset, DataLoader, Subset
+
+from nlplay.models.pytorch.dataset import SparseCSRDataset
 from nlplay.models.pytorch.lr_finder import LRFinder, compute_training_loss, set_learning_rate
 from nlplay.models.pytorch.utils import set_seed, get_gpu_info
 from nlplay.models.pytorch.calibration import (
@@ -206,6 +211,7 @@ class PytorchModelTrainer(object):
 
         # Timestamp of the plots of a train_evaluate run, earlier runs keep theirs
         self.run_id = _new_run_id()
+        self._checkpoint_run_id = uuid4().hex
 
         self.use_mixed_precision = use_mixed_precision
         # Resolved on the training device by train_evaluate, None trains in float32
@@ -254,6 +260,7 @@ class PytorchModelTrainer(object):
         self.calibrated_model = self.temperature = None
         set_seed(seed)
         self.run_id = _new_run_id()
+        self._checkpoint_run_id = uuid4().hex
         device = torch.device(self.device if self.device is not None else
                               "cuda" if torch.cuda.is_available() else "cpu")
         self._pin_memory = device.type == "cuda"
@@ -498,7 +505,10 @@ class PytorchModelTrainer(object):
                 raise TypeError(f"The batch sampler of {type(base).__name__} cannot be restricted to a Subset")
             batch_sampler = batch_sampler.subset(indices)
         # Workers stay alive between epochs and the evaluation passes, and are seeded from the run seed
-        workers = dict(num_workers=self.num_workers, pin_memory=getattr(self, "_pin_memory", False))
+        pin_memory = getattr(self, "_pin_memory", False)
+        if isinstance(base, SparseCSRDataset) and TorchVersion(torch.__version__) < (2, 5):
+            pin_memory = False
+        workers = dict(num_workers=self.num_workers, pin_memory=pin_memory)
         if self.num_workers > 0:
             workers.update(persistent_workers=True, worker_init_fn=_seed_worker,
                            multiprocessing_context=getattr(self, "multiprocessing_context", None))
@@ -530,10 +540,13 @@ class PytorchModelTrainer(object):
         log_calibration(before, f"{name} calibration before {method}")
         log_calibration(after, f"{name} calibration after {method}")
 
-        if os.path.isfile(self.checkpoint_path):
+        if self.best_epoch > 0 and os.path.isfile(self.checkpoint_path):
             checkpoint = torch.load(self.checkpoint_path, map_location="cpu", weights_only=True)
-            checkpoint.update(calibration_state)
-            _atomic_save(checkpoint, self.checkpoint_path)
+            if checkpoint.get("run_id") == self._checkpoint_run_id:
+                checkpoint.pop("temperature", None)
+                checkpoint.pop("smart_scaler", None)
+                checkpoint.update(calibration_state)
+                _atomic_save(checkpoint, self.checkpoint_path)
         plot_reliability_diagram(
             [before, after],
             labels=["uncalibrated", label],
@@ -624,7 +637,7 @@ class PytorchModelTrainer(object):
         """Saves the model when the monitored validation metric improves."""
         if self.model_output_folder:
             os.makedirs(self.model_output_folder, exist_ok=True)
-        checkpoint = {"model": self.model.state_dict()}
+        checkpoint = {"model": self.model.state_dict(), "run_id": self._checkpoint_run_id}
         if self.optimizer is not None:
             checkpoint["optimizer"] = self.optimizer.state_dict()
         if self.lr_scheduler is not None:

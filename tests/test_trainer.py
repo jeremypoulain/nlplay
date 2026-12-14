@@ -10,6 +10,7 @@ from torch import nn
 from torch.utils.data import Subset, TensorDataset
 
 import nlplay.models.pytorch.trainer as trainer_module
+from nlplay.models.pytorch.dataset import SparseCSRDataset
 from nlplay.models.pytorch.metrics import predict_logits
 from nlplay.models.pytorch.sequence_dataset import SequenceDataset
 from nlplay.models.pytorch.trainer import PytorchModelTrainer
@@ -189,6 +190,30 @@ def test_calibration_of_the_best_model(tmp_path, monkeypatch):
     assert torch.load(trainer.checkpoint_path)["temperature"] == pytest.approx(trainer.temperature)
     assert trainer.reliability_diagram_path.endswith("reliability_Linear_{}.png".format(trainer.run_id))
     assert os.path.isfile(trainer.reliability_diagram_path)
+
+
+def test_calibration_leaves_checkpoint_from_another_run_alone(tmp_path, monkeypatch):
+    trainer, fake_accuracy = _trainer(tmp_path, 1, [float("nan")], calibrate=True)
+    trainer.save_checkpoint()
+    with open(trainer.checkpoint_path, "rb") as file:
+        old_checkpoint = file.read()
+    monkeypatch.setattr(trainer_module, "compute_accuracy", fake_accuracy)
+
+    trainer.train_evaluate(check_dl=False)
+
+    assert trainer.temperature > 0
+    with open(trainer.checkpoint_path, "rb") as file:
+        assert file.read() == old_checkpoint
+
+
+@pytest.mark.parametrize(("torch_version", "pin_memory"), [("2.4.1+cu121", False), ("2.5.0+cu124", True)])
+def test_csr_loader_pinning_depends_on_torch_version(tmp_path, monkeypatch, torch_version, pin_memory):
+    trainer, _ = _trainer(tmp_path, 1, [])
+    trainer._pin_memory = True
+    monkeypatch.setattr(torch, "__version__", torch_version)
+    ds = SparseCSRDataset(np.eye(2), [0, 1])
+    assert trainer._data_loader(Subset(ds, [0]), shuffle=False).pin_memory is pin_memory
+    assert trainer._data_loader(trainer.train_ds, shuffle=False).pin_memory
 
 
 def test_output_files_share_the_naming_of_the_checkpoint(tmp_path):

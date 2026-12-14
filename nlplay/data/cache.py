@@ -14,6 +14,7 @@ import zlib
 from enum import Enum
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from uuid import uuid4
 
 import numpy as np
 import pandas as pd
@@ -302,6 +303,7 @@ class DSManager(object):
         ds_nfo = self._get_ds_info()
         if ds_nfo["is_downloaded"] is False:
             self._download()
+            ds_nfo = self._get_ds_info()
 
         paths = [ds_nfo["train_file_path"], ds_nfo["val_file_path"], ds_nfo["test_file_path"]]
         if preprocess_func is not None:
@@ -354,6 +356,15 @@ class DSManager(object):
         filename = dl_fname.split(".")[0]
         dest_folder = os.path.join(cache_dir, filename)
         dest_file = os.path.join(dest_folder, dl_fname)
+        cache_identity = hashlib.sha256(json.dumps(ds_cfg, sort_keys=True).encode()).hexdigest()
+        pointer = Path(dest_folder) / f".current-{cache_identity}"
+        try:
+            generation = pointer.read_text().strip()
+        except FileNotFoundError:
+            # Unversioned 20 Newsgroups caches may use either column order.
+            partition_folder = None if self.dataset_name == DS.TWENTY_NEWS.value else dest_folder
+        else:
+            partition_folder = os.path.join(dest_folder, generation)
         header = self.cfg[root_key][self.dataset_name]["header"]
         if header == "None":
             header = None
@@ -366,22 +377,25 @@ class DSManager(object):
         test_file_name = self.cfg[root_key][self.dataset_name]["test_file"]
         val_file_name = self.cfg[root_key][self.dataset_name]["val_file"]
         label_file_name = self.cfg[root_key][self.dataset_name]["label_file"]
-        train_file_path = os.path.join(dest_folder, train_file_name)
-        test_file_path = os.path.join(dest_folder, test_file_name)
+        # Keep candidate paths available for callers inspecting an uncached dataset.
+        path_folder = partition_folder or dest_folder
+        train_file_path = os.path.join(path_folder, train_file_name)
+        test_file_path = os.path.join(path_folder, test_file_name)
         if val_file_name == "None":
             val_file_name = None
             val_file_path = None
         else:
-            val_file_path = os.path.join(dest_folder, val_file_name)
+            val_file_path = os.path.join(path_folder, val_file_name)
         if label_file_name == "None":
             label_file_name = None
             label_file_path = None
         else:
-            label_file_path = os.path.join(dest_folder, label_file_name)
+            label_file_path = os.path.join(path_folder, label_file_name)
 
         dic = {
             "dataset_name": self.dataset_name,
-            "is_downloaded": all(
+            "cache_identity": cache_identity,
+            "is_downloaded": partition_folder is not None and all(
                 _nonempty_file(path) for path in (train_file_path, test_file_path, val_file_path) if path is not None
             ),
             "dl_url": url,
@@ -424,25 +438,30 @@ class DSManager(object):
         folder.mkdir(parents=True, exist_ok=True)
         archive = Path(info["dl_dest_file"])
         partitions = [info[key] for key in ("train_file_name", "test_file_name", "val_file_name") if info[key]]
-        with TemporaryDirectory(dir=folder) as staging:
-            staging = Path(staging)
+        with TemporaryDirectory(dir=folder) as workspace:
+            workspace = Path(workspace)
+            staging = workspace / "partitions"
+            staging.mkdir()
             if info["dl_src"] == "hf":
-                # Written in their final layout, no reformatting needed
                 _build_hf_dataset(info, staging)
-                _require_cache_files([staging / name for name in partitions], info["hf"]["repo"])
-                for path in staging.iterdir():
-                    os.replace(path, folder / path.name)
-                return
-            if archive.suffix in _ARCHIVE_SUFFIXES:
-                _prepare_archive(info, archive, staging, force_dl, partitions)
             else:
-                _download_cache_file(info, staging / archive.name)
-                _require_cache_files([staging / name for name in partitions], archive)
-            self._apply_post_dl_reformating(self.dataset_name, folder=staging)
-            # Publish partitions only after extraction and reformatting have completed.
-            for path in staging.iterdir():
-                os.replace(path, folder / path.name)
-        if delete_archive and archive.suffix in _ARCHIVE_SUFFIXES:
+                if archive.suffix in _ARCHIVE_SUFFIXES:
+                    _prepare_archive(info, archive, staging, force_dl, partitions)
+                else:
+                    _download_cache_file(info, staging / archive.name)
+                self._apply_post_dl_reformating(self.dataset_name, folder=staging)
+            _require_cache_files([staging / name for name in partitions], info["dl_url"] or info["dataset_name"])
+            generation = f".generation-{uuid4().hex}"
+            pointer = workspace / "current"
+            pointer.write_text(f"{generation}\n")
+            # Readers hold paths into one generation even if another refresh publishes later.
+            os.replace(staging, folder / generation)
+            try:
+                os.replace(pointer, folder / f".current-{info['cache_identity']}")
+            except OSError:
+                shutil.rmtree(folder / generation)
+                raise
+        if delete_archive and info["dl_src"] != "hf" and archive.suffix in _ARCHIVE_SUFFIXES:
             archive.unlink(missing_ok=True)
 
     def _apply_post_dl_reformating(self, dataset_name=DS.IMDB.value, *, folder=None):
