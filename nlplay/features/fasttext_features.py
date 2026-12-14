@@ -92,6 +92,7 @@ class FastTextFeaturizer:
         self.add_eos = add_eos
         self.words_: list[str] = []
         self.word2id_: dict[str, int] = {}
+        self._fitted = False
         self._cache: dict[str, tuple[int, list[int]]] = {}
 
     @property
@@ -107,8 +108,15 @@ class FastTextFeaturizer:
         """
         :param text: raw text, split on the fastText separators, label tokens removed.
         :returns: the word tokens, ending with </s> if add_eos.
+
+        As in native fastText, the first explicit </s> token or newline ends the text: everything
+        after it is dropped and at most one </s> is emitted. Ordinary single-line text still gets
+        its trailing </s> when add_eos; with add_eos=False no </s> is emitted at all.
         """
-        tokens = [t for t in _SPLIT.split(text) if t and not t.startswith(LABEL_PREFIX)]
+        first_line = text.split("\n", 1)[0]
+        tokens = [t for t in _SPLIT.split(first_line) if t and not t.startswith(LABEL_PREFIX)]
+        if EOS in tokens:
+            tokens = tokens[: tokens.index(EOS)]
         if self.add_eos:
             tokens.append(EOS)
         return tokens
@@ -142,6 +150,9 @@ class FastTextFeaturizer:
     def _set_words(self, words: list[str]) -> "FastTextFeaturizer":
         self.words_ = words
         self.word2id_ = {w: i for i, w in enumerate(words)}
+        # Fitted state is tracked separately from the vocabulary: a fit that drops every word
+        # (e.g. min_count above all counts) is still fitted and can emit hashed features.
+        self._fitted = True
         self._cache = {}
         return self
 
@@ -198,7 +209,8 @@ class FastTextFeaturizer:
         :param texts: raw texts.
         :returns: one int64 array of feature ids per text.
         """
-        if not self.words_:
+        # getattr keeps featurizers pickled before the _fitted flag was added usable.
+        if not getattr(self, "_fitted", bool(self.words_)):
             raise ValueError("The featurizer must be fitted first")
         return [np.asarray(self.features(text), dtype=np.int64) for text in texts]
 

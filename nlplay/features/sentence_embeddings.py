@@ -136,6 +136,14 @@ class _WeightedAverageVectorizer(TransformerMixin, BaseEstimator):
     def _fit_components(self, embeddings: np.ndarray) -> None:
         raise NotImplementedError
 
+    def _vector_dim(self) -> int:
+        # gensim's KeyedVectors (a documented input) has no values() mapping interface, but it
+        # exposes vector_size; plain dicts and other mappings take the values() path.
+        vector_size = getattr(self.word_vectors, "vector_size", None)
+        if isinstance(vector_size, (int, np.integer)):
+            return int(vector_size)
+        return len(next(iter(self.word_vectors.values())))
+
     def fit(self, X, y=None):
         """
         Compute the word probabilities (unless word_counts is given) and the common components.
@@ -155,7 +163,7 @@ class _WeightedAverageVectorizer(TransformerMixin, BaseEstimator):
         sentences = self._tokenize(X)
         if not sentences:
             raise ValueError("X must contain at least one sentence")
-        self.dim_ = len(next(iter(self.word_vectors.values())))
+        self.dim_ = self._vector_dim()
         self.word_probs_ = self._probabilities(sentences)
         self._fit_weights()
         embeddings = self._average(sentences)
@@ -243,6 +251,11 @@ class USIFVectorizer(_WeightedAverageVectorizer):
         :param tokenizer: callable splitting a string sentence, str.split if None.
         :param random_state: seed of the TruncatedSVD.
         :param svd_algorithm: "randomized" as in the reference code, or "arpack" for exact components.
+
+        If no fit sentence contains a known word, every fit embedding is the zero vector and its
+        singular values sum to zero; ``lambdas_`` is then set to zeros (never NaN), so no component
+        is removed and later sentences are averaged as usual. The same all-zero fit with ``m=0``
+        already returned finite zero vectors and is unchanged.
         """
         self.word_vectors = word_vectors
         self.word_counts = word_counts
@@ -279,6 +292,8 @@ class USIFVectorizer(_WeightedAverageVectorizer):
             self.components_, singular_values = common_components(
                 embeddings, self.m, 5, self.random_state, self.svd_algorithm
             )
-            self.lambdas_ = singular_values ** 2 / (singular_values ** 2).sum()
+            squared = singular_values ** 2
+            total = squared.sum()
+            self.lambdas_ = squared / total if total > 0 else np.zeros_like(squared)
         else:
             self.components_, self.lambdas_ = np.zeros((0, self.dim_)), np.zeros(0)

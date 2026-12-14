@@ -45,7 +45,13 @@ def _funcChunkDf(dataChunk, func, *args, **kwargs):
 
 # Apply func to a chunk of a list of (name, group)
 def _funcChunkGroups(dataChunk, func, *args, **kwargs):
-    return [func(group, *args, **kwargs) for _, group in dataChunk]
+    results = []
+    for name, group in dataChunk:
+        # pandas GroupBy.apply pins the group key as group.name before calling func; object.__setattr__
+        # bypasses DataFrame.__setattr__, so a "name" column of a DataFrame group is not overwritten.
+        object.__setattr__(group, "name", name)
+        results.append(func(group, *args, **kwargs))
+    return results
 
 
 def _combine_group_results(data, results: list):
@@ -61,18 +67,33 @@ def _combine_group_results(data, results: list):
 
     if isinstance(first, (pd.DataFrame, pd.Series)) and all(type(r) is type(first) for r in results):
         is_transform = all(r.index.equals(g.index) for r, (_, g) in zip(results, data))
-        if isinstance(first, pd.DataFrame) or is_transform:
-            if data.group_keys:
-                return pd.concat(results, keys=list(index), names=[*index.names, *first.index.names])
-            combined = pd.concat(results)
-            if is_transform:
-                # Transform like results → back to the original row order, by position so that
-                # duplicate index labels are supported (ngroup numbers groups in iteration order)
-                group_ids = data.ngroup().to_numpy()
-                positions = np.concatenate([np.flatnonzero(group_ids == i) for i in range(len(results))])
-                combined = combined.iloc[np.argsort(positions, kind="stable")]
-            return combined
-        return pd.DataFrame(results, index=index)
+        # Series aggregates of a DataFrameGroupBy stack into one row per group only when every
+        # returned Series shares the same index; with differing indexes pandas concatenates them
+        # into a Series, and a SeriesGroupBy concatenates Series results in all cases.
+        if (
+            isinstance(first, pd.Series)
+            and not is_transform
+            and isinstance(data, DataFrameGroupBy)
+            and all(r.index.equals(first.index) for r in results)
+        ):
+            return pd.DataFrame(results, index=index)
+        if data.group_keys:
+            return pd.concat(results, keys=list(index), names=[*index.names, *first.index.names])
+        combined = pd.concat(results)
+        if is_transform:
+            # Transform like results → back to the original row order, by position so that
+            # duplicate index labels are supported (ngroup numbers groups in iteration order).
+            # Sorting the row positions by group id once (stable, so the order within a group is
+            # kept) gives the grouped order; invert that permutation instead of scanning all rows
+            # once per group. Rows dropped with a NaN group key (ngroup -1) are not in the results,
+            # so the permutation is taken over the grouped rows only.
+            group_ids = data.ngroup().to_numpy()
+            grouped_ids = group_ids[group_ids >= 0]
+            grouped_positions = np.argsort(grouped_ids, kind="stable")
+            positions = np.empty_like(grouped_positions)
+            positions[grouped_positions] = np.arange(len(grouped_positions))
+            combined = combined.iloc[positions]
+        return combined
 
     return pd.Series(results, index=index)
 

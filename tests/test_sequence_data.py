@@ -1,5 +1,6 @@
 import importlib.util
 import itertools
+import json
 
 import numpy as np
 import pandas as pd
@@ -40,6 +41,16 @@ def test_word_encoder_ids_by_frequency():
     assert encoder.name == "word-5"
 
 
+def test_word_encoder_reserved_tokens_in_text_keep_contiguous_ids():
+    encoder = WordEncoder().fit(["<pad> hello <pad>", "<unk> world hello"])
+    assert encoder.vocab == {"<pad>": 0, "<unk>": 1, "hello": 2, "world": 3}
+    assert encoder.vocab_size == 4
+    ids = encoder.encode(["<pad> hello <unk> mystery"])
+    # Literal reserved tokens are content: <pad> never comes out of encode, anything unknown is <unk>.
+    np.testing.assert_array_equal(ids[0], [1, 2, 1, 1])
+    assert ids[0].max() < encoder.vocab_size
+
+
 def test_word_encoder_limits_and_save(tmp_path):
     encoder = WordEncoder(max_vocab=4, min_freq=2).fit(["b a a", "c a b d"])
     assert encoder.vocab == {"<pad>": 0, "<unk>": 1, "a": 2, "b": 3}
@@ -61,9 +72,26 @@ def test_byte_bpe_encoder(tmp_path):
     # merges shorten the frequent texts below their byte count
     assert len(ids[0]) < len(TEXTS[0])
 
+    # A literal <pad> in the text is ordinary content, never the padding id, trained or loaded.
+    literal = encoder.encode(["<pad>", "hello <pad> world"])
+    assert all((s > 0).all() for s in literal)
+
     encoder.save(str(tmp_path / "tokenizer.json"))
     loaded = ByteBPEEncoder.load(str(tmp_path / "tokenizer.json"))
     assert all(np.array_equal(a, b) for a, b in zip(loaded.encode(TEXTS[:6]), ids))
+    assert all(np.array_equal(a, b) for a, b in zip(loaded.encode(["<pad>", "hello <pad> world"]), literal))
+    assert "<pad>" in loaded.decode(literal[1])
+
+    # A tokenizer file saved with <pad> registered as a special added token loads the same way.
+    path = tmp_path / "tokenizer.json"
+    data = json.loads(path.read_text(encoding="utf8"))
+    data["added_tokens"] = [
+        {"id": 0, "content": "<pad>", "single_word": False, "lstrip": False, "rstrip": False,
+         "normalized": False, "special": True}
+    ]
+    path.write_text(json.dumps(data), encoding="utf8")
+    reloaded = ByteBPEEncoder.load(str(path))
+    assert all(np.array_equal(a, b) for a, b in zip(reloaded.encode(["<pad>", "hello <pad> world"]), literal))
     # training is deterministic
     again = ByteBPEEncoder(vocab_size=300, min_frequency=2).fit(TEXTS)
     assert again.vocab == encoder.vocab

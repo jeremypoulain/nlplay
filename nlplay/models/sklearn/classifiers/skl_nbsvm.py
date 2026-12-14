@@ -82,50 +82,68 @@ class NBSVM(ClassifierMixin, BaseEstimator):
         """
         if not np.isfinite(self.alpha) or self.alpha <= 0:
             raise ValueError("alpha must be finite and positive for Naive Bayes smoothing")
-        X, y = validate_data(self, X, y, accept_sparse="csr", dtype=np.float64)
-        check_classification_targets(y)
-        X = self._preprocess(X)
-        weights = _check_sample_weight(sample_weight, X, dtype=np.float64)
-        self.classes_, y_idx = np.unique(y, return_inverse=True)
-        n_classes = len(self.classes_)
-        if n_classes < 2:
-            raise ValueError(f"NBSVM requires at least 2 classes, got {n_classes} class")
+        # Stage everything locally and commit only after training succeeds, so a failed (re)fit
+        # leaves a previously fitted model intact and an unfitted one without fitted attributes.
+        # validate_data also writes n_features_in_ on self, hence the snapshot taken here.
+        state = dict(self.__dict__)
+        try:
+            X, y = validate_data(self, X, y, accept_sparse="csr", dtype=np.float64)
+            check_classification_targets(y)
+            X = self._preprocess(X)
+            weights = _check_sample_weight(sample_weight, X, dtype=np.float64)
+            classes, y_idx = np.unique(y, return_inverse=True)
+            n_classes = len(classes)
+            if n_classes < 2:
+                raise ValueError(f"NBSVM requires at least 2 classes, got {n_classes} class")
 
-        # Feature counts per class (n_classes, n_features), then class vs rest log-count ratios
-        if issparse(X):
+            # Feature counts per class (n_classes, n_features), then class vs rest log-count ratios.
+            # The sparse indicator accumulates the weighted rows of dense and sparse X alike,
+            # without allocating a dense (n_classes, n_classes) identity.
             indicator = csr_matrix((weights, (y_idx, np.arange(len(y_idx)))), shape=(n_classes, len(y_idx)))
-            counts = (indicator @ X).toarray()
-        else:
-            counts = (X.T @ (np.eye(n_classes)[y_idx] * weights[:, None])).T
-        p = self.alpha + counts
-        q = self.alpha + counts.sum(axis=0) - counts
-        ratios = np.log(p / p.sum(axis=1, keepdims=True)) - np.log(q / q.sum(axis=1, keepdims=True))
+            counted = indicator @ X
+            counts = counted.toarray() if issparse(counted) else np.asarray(counted, dtype=np.float64)
+            # Smooth the other-class counts after subtracting this class, so a tiny alpha is not
+            # rounded away by adding it to a dominant total before the subtraction.
+            p = counts + self.alpha
+            q = counts.sum(axis=0) - counts + self.alpha
+            ratios = np.log(p / p.sum(axis=1, keepdims=True)) - np.log(q / q.sum(axis=1, keepdims=True))
 
-        # Binary → a single classifier for the positive class, as in the paper
-        positives = [1] if n_classes == 2 else range(n_classes)
-        self.ratios_ = ratios[list(positives)]
-        self.estimators_ = Parallel(n_jobs=self.n_jobs)(
-            delayed(_fit_binary)(
-                SGDClassifier(
-                    loss=self.loss,
-                    alpha=self.sgd_alpha,
-                    max_iter=self.max_iter,
-                    tol=self.tol,
-                    random_state=self.random_state,
-                ),
-                self._scale(X, r),
-                (y_idx == k).astype(int),
-                None if sample_weight is None else weights,
+            # Binary → a single classifier for the positive class, as in the paper
+            positives = [1] if n_classes == 2 else range(n_classes)
+            staged_ratios = ratios[list(positives)]
+            estimators = Parallel(n_jobs=self.n_jobs)(
+                delayed(_fit_binary)(
+                    SGDClassifier(
+                        loss=self.loss,
+                        alpha=self.sgd_alpha,
+                        max_iter=self.max_iter,
+                        tol=self.tol,
+                        random_state=self.random_state,
+                    ),
+                    self._scale(X, r),
+                    (y_idx == k).astype(int),
+                    None if sample_weight is None else weights,
+                )
+                for k, r in zip(positives, staged_ratios)
             )
-            for k, r in zip(positives, self.ratios_)
-        )
-        self._coef, self._intercept = self._fold_parameters()
-        self.n_iter_ = max(est.n_iter_ for est in self.estimators_)
+            coef, intercept = self._fold_parameters(estimators, staged_ratios)
+            n_iter = max(est.n_iter_ for est in estimators)
+        except BaseException:
+            self.__dict__.clear()
+            self.__dict__.update(state)
+            raise
+        self.classes_ = classes
+        self.ratios_ = staged_ratios
+        self.estimators_ = estimators
+        self._coef, self._intercept = coef, intercept
+        self.n_iter_ = n_iter
         return self
 
-    def _fold_parameters(self):
-        coef = np.stack([est.coef_[0] for est in self.estimators_]) * self.ratios_
-        intercept = np.array([est.intercept_[0] for est in self.estimators_])
+    def _fold_parameters(self, estimators=None, ratios=None):
+        estimators = self.estimators_ if estimators is None else estimators
+        ratios = self.ratios_ if ratios is None else ratios
+        coef = np.stack([est.coef_[0] for est in estimators]) * ratios
+        intercept = np.array([est.intercept_[0] for est in estimators])
         return coef, intercept
 
     def decision_function(self, X):
@@ -133,9 +151,12 @@ class NBSVM(ClassifierMixin, BaseEstimator):
         :param X: non-negative feature matrix of shape (n_samples, n_features).
         :returns: scores of shape (n_samples,) for binary problems, (n_samples, n_classes) otherwise.
         """
-        check_is_fitted(self)
+        check_is_fitted(self, ["classes_", "estimators_", "ratios_"])
         X = self._preprocess(validate_data(self, X, accept_sparse="csr", dtype=np.float64, reset=False))
-        # Older serialized estimators have estimators_ and ratios_ but no folded weights.
+        # Serialized nlplay estimators fitted before the folded weights was stored have estimators_
+        # and ratios_ but no _coef/_intercept; refold them here. Objects from the prior GitHub
+        # implementation (which carry ``classifiers``, not ``estimators_``, and no ``binarize``)
+        # are not supported by this fallback and fail the check_is_fitted above: refit those.
         coef, intercept = (self._coef, self._intercept) if hasattr(self, "_coef") else self._fold_parameters()
         scores = X @ coef.T + intercept
         return scores.ravel() if len(self.classes_) == 2 else scores

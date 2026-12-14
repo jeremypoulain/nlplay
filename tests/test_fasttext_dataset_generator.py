@@ -44,6 +44,35 @@ def test_features_match_featurizer(csv_files):
     assert ds.num_classes == 2 and ds.class_counts == [5, 5]
 
 
+def test_tokenize_stops_at_the_first_eos_or_newline():
+    featurizer = FastTextFeaturizer(word_ngrams=2, bucket=1000)
+    assert featurizer.tokenize("good </s> bad") == ["good", "</s>"]
+    assert featurizer.tokenize("good\nbad") == ["good", "</s>"]
+    assert featurizer.tokenize("</s> bad") == ["</s>"]
+    assert featurizer.tokenize("good bad") == ["good", "bad", "</s>"]
+    assert featurizer.tokenize("") == ["</s>"]
+    no_eos = FastTextFeaturizer(word_ngrams=2, bucket=1000, add_eos=False)
+    assert no_eos.tokenize("good </s> bad") == ["good"]
+    assert no_eos.tokenize("good\nbad") == ["good"]
+    assert no_eos.tokenize("good bad") == ["good", "bad"]
+    # The resulting features are exactly those of the single native line.
+    native = FastTextFeaturizer.from_words(["good", "bad", "</s>"], word_ngrams=2, bucket=1000)
+    np.testing.assert_array_equal(native.features("good </s> bad"), native.features("good"))
+    np.testing.assert_array_equal(native.features("good\nbad"), native.features("good"))
+
+
+def test_empty_fitted_vocabulary_still_transforms():
+    featurizer = FastTextFeaturizer(word_ngrams=1, bucket=1000, minn=2, maxn=3, min_count=2)
+    featurizer.fit(["rare"])
+    assert featurizer.words_ == []
+    transformed = featurizer.transform(["rare"])
+    assert len(transformed[0]) > 0  # hashed character n-grams of an empty vocabulary
+    # An actually unfitted featurizer still refuses, and from_words([]) counts as fitted.
+    with pytest.raises(ValueError, match="must be fitted first"):
+        FastTextFeaturizer(bucket=1000).transform(["rare"])
+    assert len(FastTextFeaturizer.from_words([], bucket=1000).transform(["rare"])[0]) >= 0
+
+
 def test_returned_datasets(csv_files):
     train, test, val = csv_files["train"], csv_files["test"], csv_files["val"]
     only_train = FastTextDatasetGenerator().from_csv(train)

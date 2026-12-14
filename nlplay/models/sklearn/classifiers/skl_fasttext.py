@@ -14,7 +14,11 @@ import gzip
 import json
 import os
 import shutil
+import signal
+import struct
 import tempfile
+import threading
+from importlib import metadata
 from pathlib import Path
 
 import numpy as np
@@ -50,6 +54,91 @@ def _fasttext_pybind():
             "(its source build may need the CXXFLAGS workaround, see https://github.com/jeremypoulain/nlplay/blob/master/docs/fasttext.md)"
         ) from error
     return fasttext_pybind
+
+
+def _is_quantized(model) -> bool:
+    try:
+        return bool(model.is_quantized())
+    except Exception:
+        return False
+
+
+def _expected_native_size(model, quantized: bool):
+    """
+    Size in bytes of the .bin file fastText 0.9.2 writes for this model, or None when the layout is
+    not the plain/quantized one the wrapper produces (qout/qnorm quantized outputs), in which case
+    the caller skips the completeness check rather than rejecting a valid save. The native writer
+    reports no error when a write fails (e.g. a file-size limit), so comparing the staged file size
+    with this value is what detects a truncated save before anything is published. Other fastText
+    versions may write another layout: the check is skipped for them rather than refusing every save.
+    """
+    try:
+        if metadata.version("fasttext") != "0.9.2":
+            return None
+    except metadata.PackageNotFoundError:
+        return None
+    try:
+        words = model.get_words()
+        labels = list(model.labels)
+        dim = int(model.get_dimension())
+        in_rows, in_cols = model.get_input_matrix().shape
+        out_rows, out_cols = model.get_output_matrix().shape
+        args = model.f.getArgs()
+        if quantized and _is_quantized(model) and (bool(args.qout) or bool(args.qnorm)):
+            return None
+        if in_cols != dim or out_cols != dim or out_rows != len(labels):
+            return None
+        dsub = int(args.dsub) if quantized else 2
+        if quantized and dsub <= 0:
+            return None
+        # magic+version (8) + args (56) + dictionary header (28), then per word/label: string + NUL,
+        # int64 count and a type byte.
+        dictionary_bytes = sum(len(word.encode("utf-8")) + 1 + 8 + 1 for word in [*words, *labels])
+    except Exception:
+        return None
+    total = 92 + dictionary_bytes
+    total += 1  # quantized flag byte before the input matrix
+    if quantized:
+        # qnorm byte, (rows, cols) header, codes size + codes, quantizer params, 256*dim centroids.
+        total += 1 + 16 + 4 + in_rows * (-(-dim // dsub)) + 16 + 256 * dim * 4
+    else:
+        total += 16 + in_rows * in_cols * 4
+    total += 1  # quantized-output flag byte before the output matrix
+    total += 16 + out_rows * out_cols * 4
+    return total
+
+
+def _check_native_file(path, expected):
+    """Raise OSError when the staged native file is not exactly the expected size (prune entries included)."""
+    if expected is None:
+        return
+    path = Path(path)
+    actual = path.stat().st_size
+    if actual >= 92:
+        with path.open("rb") as staged:
+            staged.seek(84)
+            prune_size = struct.unpack("<q", staged.read(8))[0]
+        if prune_size > 0:
+            expected += 8 * prune_size
+    if actual != expected:
+        raise OSError(
+            f"fastText native save wrote {actual} bytes, expected {expected}; refusing to publish it"
+        )
+
+
+def _save_native(model, path):
+    # Ignore SIGXFSZ for the duration of the native save so a file-size limit makes the write fail
+    # (and the size check above raise) instead of killing the process; the old handler is restored.
+    sigxfsz = getattr(signal, "SIGXFSZ", None)
+    if sigxfsz is None or threading.current_thread() is not threading.main_thread():
+        model.save_model(path)
+        return
+    previous = signal.getsignal(sigxfsz)
+    signal.signal(sigxfsz, signal.SIG_IGN)
+    try:
+        model.save_model(path)
+    finally:
+        signal.signal(sigxfsz, previous)
 
 
 class FastTextClassifier(ClassifierMixin, BaseEstimator):
@@ -125,10 +214,17 @@ class FastTextClassifier(ClassifierMixin, BaseEstimator):
 
     @staticmethod
     def _escape_label_tokens(documents, prefix):
-        # fastText interprets any token beginning with the label prefix as metadata.
+        # fastText interprets any token beginning with the label prefix as metadata, and the literal
+        # </s> token as its end-of-sentence marker. Escape both so they stay ordinary document words.
+        # The native default prefix is escaped too: it is not serialized in a saved model, so after a
+        # reload the native tokenizer would otherwise treat "__label__..." tokens as labels while the
+        # model saved with a custom prefix treated them as words (and vice versa before the save).
         escape = "~" if prefix.startswith("_") else "_"
-        return [" ".join(escape + token if token.startswith((prefix, escape)) else token
-                         for token in doc.split()) for doc in documents]
+        return [" ".join(
+            escape + token
+            if token == "</s>" or token.startswith((prefix, "__label__", escape))
+            else token
+            for token in doc.split()) for doc in documents]
 
     def _train(self, path):
         threads = max(1, cpu_count() - 1) if self.thread is None else self.thread
@@ -158,8 +254,11 @@ class FastTextClassifier(ClassifierMixin, BaseEstimator):
 
     def fit(self, X=None, y=None, tmp_file_path=None):
         """Fit from documents and labels or from a fastText-format corpus."""
-        if not self.label or any(char.isspace() or char == "\0" for char in self.label):
-            raise ValueError("label must be a nonempty prefix without whitespace")
+        if not self.label or self.label == "</s>" or any(char.isspace() or char == "\0" for char in self.label):
+            raise ValueError(
+                "label must be a nonempty prefix without whitespace and different from "
+                "'</s>', the fastText end-of-sentence token"
+            )
         encode_labels = tmp_file_path is None
         if encode_labels:
             if X is None or y is None:
@@ -208,16 +307,31 @@ class FastTextClassifier(ClassifierMixin, BaseEstimator):
         return self._model.predict(documents, k=k) if documents else ([], [])
 
     def predict(self, X):
-        """Predicted classes, of the type of classes_."""
+        """
+        Predicted classes, of the type of classes_.
+
+        A document the native model gives no prediction for (no known word, subword or </s>
+        feature) gets classes_[0], the argmax of the uniform fallback row of predict_proba.
+        """
         labels, _ = self._predict_native(X, k=1)
-        return self.classes_[[self._class_index[row[0]] for row in labels]]
+        indices = [self._class_index[row[0]] if row else 0 for row in labels]
+        return self.classes_[indices]
 
     def predict_proba(self, X):
-        """Class probabilities in classes_ order. With OVA, probabilities are independent."""
+        """
+        Class probabilities in classes_ order: a full (n_documents, n_classes) matrix, with no
+        k_best/threshold/order_by_confidence selection. With OVA, probabilities are independent.
+
+        A document the native model gives no prediction for (no known word, subword or </s>
+        feature) gets a uniform row over the classes instead of an all-zero row.
+        """
         labels, probs = self._predict_native(X, k=-1)
         proba = np.zeros((len(labels), len(self.classes_)))
         for row, (doc_labels, doc_probs) in enumerate(zip(labels, probs)):
-            proba[row, [self._class_index[label] for label in doc_labels]] = doc_probs
+            if doc_labels:
+                proba[row, [self._class_index[label] for label in doc_labels]] = doc_probs
+            elif len(self.classes_):
+                proba[row] = 1.0 / len(self.classes_)
         return proba
 
     def predict_log_proba(self, X):
@@ -225,12 +339,20 @@ class FastTextClassifier(ClassifierMixin, BaseEstimator):
         with np.errstate(divide="ignore"):
             return np.log(self.predict_proba(X))
 
-    def save_model(self, model_path: str, quantize: bool = False, compress: bool = True):
-        """Save the native model and a JSON sidecar carrying the original label mapping."""
+    def save_model(self, model_path: str, quantize: bool = False, compress: bool = True) -> Path:
+        """
+        Save the native model to exactly model_path (gzipped when compress, whatever its suffix;
+        load_model recognizes it by contents) plus a JSON sidecar at model_path + ".labels.json"
+        carrying the original label mapping, and return the saved model path.
+
+        The native artifact is staged and its size validated before publication, and the model and
+        sidecar are published together: when publishing either fails, the previous artifacts (if
+        any) are restored, so a failed save never replaces a good model with a truncated one or
+        pairs a new model with an old sidecar.
+        """
         check_is_fitted(self, "classes_")
         destination = Path(model_path)
-        if compress and destination.suffix != ".gz":
-            destination = destination.with_suffix(destination.suffix + ".gz")
+        sidecar_destination = Path(str(destination) + ".labels.json")
         metadata = {
             "classes": self.classes_.tolist(),
             "dtype": self.classes_.dtype.str,
@@ -240,11 +362,15 @@ class FastTextClassifier(ClassifierMixin, BaseEstimator):
         with tempfile.TemporaryDirectory(dir=destination.parent) as directory:
             directory = Path(directory)
             native = directory / "native.bin"
-            self._model.save_model(str(native))
+            expected = _expected_native_size(self._model, _is_quantized(self._model))
+            _save_native(self._model, str(native))
+            _check_native_file(native, expected)
             if quantize:
                 model = _fasttext().load_model(str(native))
+                expected_quantized = _expected_native_size(model, quantized=True)
                 model.quantize()
-                model.save_model(str(native))
+                _save_native(model, str(native))
+                _check_native_file(native, expected_quantized)
             artifact = native
             if compress:
                 artifact = directory / "model.gz"
@@ -252,8 +378,37 @@ class FastTextClassifier(ClassifierMixin, BaseEstimator):
                     shutil.copyfileobj(source, target)
             sidecar = directory / "labels.json"
             sidecar.write_text(json.dumps(metadata, ensure_ascii=False), encoding="utf-8")
-            os.replace(artifact, destination)
-            os.replace(sidecar, str(destination) + ".labels.json")
+
+            # Back up the current artifacts (hard links where possible) so a failure while
+            # publishing the sidecar or the model can restore both previous files untouched.
+            backups = {}
+            for target, name in ((destination, "backup-model"), (sidecar_destination, "backup-sidecar")):
+                backup = None
+                if target.is_file():
+                    backup = directory / name
+                    try:
+                        os.link(target, backup)
+                    except OSError:
+                        shutil.copyfile(target, backup)
+                backups[target] = backup
+            published = []
+            try:
+                os.replace(sidecar, sidecar_destination)
+                published.append(sidecar_destination)
+                os.replace(artifact, destination)
+                published.append(destination)
+            except BaseException:
+                for target in reversed(published):
+                    backup = backups[target]
+                    try:
+                        if backup is not None:
+                            os.replace(backup, target)
+                        else:
+                            target.unlink(missing_ok=True)
+                    except OSError:
+                        pass
+                raise
+        return destination
 
     @classmethod
     def load(cls, model_path: str, **params):
