@@ -6,7 +6,7 @@ import random
 import time
 import warnings
 from collections.abc import Callable
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 from datetime import datetime
 from pathlib import Path
 from uuid import uuid4
@@ -304,9 +304,10 @@ class PytorchModelTrainer(object):
         self.grad_scaler = torch.amp.GradScaler(scaler_device, enabled=self.amp_dtype == torch.float16)
         # A scaler state loaded before this run (load_checkpoint on a fresh trainer) is applied to the
         # enabled scaler created here, before the first resumed update; fresh runs keep the default scale
-        if self._pending_grad_scaler_state is not None and self.grad_scaler.is_enabled():
-            self.grad_scaler.load_state_dict(self._pending_grad_scaler_state)
-            self._pending_grad_scaler_state = None
+        # A disabled scaler consumes it too, so it cannot carry over to a later, unrelated float16 run
+        pending, self._pending_grad_scaler_state = self._pending_grad_scaler_state, None
+        if pending is not None and self.grad_scaler.is_enabled():
+            self.grad_scaler.load_state_dict(pending)
         if self.amp_dtype is not None:
             logger.info("Mixed precision training in %s", self.amp_dtype)
 
@@ -626,18 +627,20 @@ class PytorchModelTrainer(object):
         """reliability_<model class>[_<checkpoint_file_suffix>]_<run_id>.png next to the checkpoint."""
         return self._output_path("reliability", ".png", run=True)
 
+    @contextmanager
     def _autocast(self, device):
         """Autocast context of the mixed precision dtype, a no-op in float32.
 
         Autocast initialisation checks the current CUDA device, so enter the requested device's context
-        (e.g. cuda:1 while cuda:0 is current) around its creation and use.
+        (e.g. cuda:1 while cuda:0 is current) around its creation and use. The stack is entered here, so a
+        failing autocast construction restores the previous device too.
         """
-        stack = ExitStack()
-        if device.type == "cuda":
-            stack.enter_context(torch.cuda.device(device))
-        stack.enter_context(torch.autocast(device.type, dtype=self.amp_dtype or torch.float32,
-                                           enabled=self.amp_dtype is not None))
-        return stack
+        with ExitStack() as stack:
+            if device.type == "cuda":
+                stack.enter_context(torch.cuda.device(device))
+            stack.enter_context(torch.autocast(device.type, dtype=self.amp_dtype or torch.float32,
+                                               enabled=self.amp_dtype is not None))
+            yield
 
     def _flush_losses(self, pending: list) -> list:
         """Reads the pending batch losses back in one transfer, records them and empties the list."""
@@ -717,10 +720,11 @@ class PytorchModelTrainer(object):
             self.optimizer.load_state_dict(checkpoint["optimizer"])
         if self.lr_scheduler is not None and "scheduler" in checkpoint:
             self.lr_scheduler.load_state_dict(checkpoint["scheduler"])
+        # Kept pending: train_evaluate creates a fresh scaler, which this state is applied to before the first
+        # resumed update (and immediately, when an enabled scaler already exists). A checkpoint without scaler
+        # state replaces the pending state of an earlier one, which belongs to other weights
+        self._pending_grad_scaler_state = checkpoint.get("grad_scaler")
         if "grad_scaler" in checkpoint:
-            # Kept pending: train_evaluate creates a fresh scaler, which this state is applied to before
-            # the first resumed update (and immediately, when an enabled scaler already exists)
-            self._pending_grad_scaler_state = checkpoint["grad_scaler"]
             if self.grad_scaler is not None and self.grad_scaler.is_enabled():
                 self.grad_scaler.load_state_dict(checkpoint["grad_scaler"])
         self.calibrated_model = self.temperature = None

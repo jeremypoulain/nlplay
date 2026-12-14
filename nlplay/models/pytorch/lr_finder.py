@@ -14,7 +14,7 @@ import math
 import os
 import random
 import tempfile
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -425,15 +425,17 @@ class LRFinder(object):
         self._scaler.update()
         return total_loss
 
+    @contextmanager
     def _autocast_context(self, use_amp, amp_dtype, device_type):
         # Autocast checks the current CUDA device when it is created, so enter the run device's context:
         # on cuda:1 with cuda:0 current, a plain autocast("cuda") would initialise against cuda:0.
-        stack = ExitStack()
-        run_device = getattr(self, "_run_device", None)
-        if run_device is not None and run_device.type == "cuda":
-            stack.enter_context(torch.cuda.device(run_device))
-        stack.enter_context(torch.autocast(device_type, dtype=amp_dtype, enabled=use_amp))
-        return stack
+        # The stack is entered here, so a failing autocast construction restores the previous device too
+        with ExitStack() as stack:
+            run_device = getattr(self, "_run_device", None)
+            if run_device is not None and run_device.type == "cuda":
+                stack.enter_context(torch.cuda.device(run_device))
+            stack.enter_context(torch.autocast(device_type, dtype=amp_dtype, enabled=use_amp))
+            yield
 
     def _move_to_device(self, inputs, labels):
         device = self.device or self.model_device

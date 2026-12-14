@@ -168,6 +168,9 @@ def compute_metrics(y_true, y_pred, y_prob=None, labels=None) -> dict:
 def evaluate(model, data_loader, device, labels=None) -> dict:
     """compute_metrics of the model predictions on a data loader."""
     y_true, y_pred, y_prob = predict(model, data_loader, device)
+    if labels is not None:
+        # predict gives the columns in class index order, compute_metrics expects them in the labels order
+        y_prob = np.asarray(y_prob)[:, list(labels)]
     return compute_metrics(y_true, y_pred, y_prob, labels=labels)
 
 

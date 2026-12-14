@@ -253,3 +253,12 @@ def test_calibration_is_evaluated_on_the_model_probabilities():
     results = evaluate_calibration(_ProbaModel(), loader, torch.device("cpu"))
     # Uniform predict_proba: confidence 0.5 everywhere, not the softmax of the scores
     assert results["confidence"] == pytest.approx(0.5)
+
+
+def test_smart_accepts_float64_logits():
+    torch.manual_seed(0)
+    logits = torch.tensor([[2.0, 0.0], [0.0, 2.0], [1.0, 0.5], [0.2, 0.9]], dtype=torch.float64)
+    scaler = SMARTScaler().fit(logits, torch.tensor([0, 1, 1, 1]), max_iter=5)
+    assert scaler.temperatures(logits).dtype == torch.float64
+    assert scaler(logits).dtype == torch.float64
+    assert torch.isfinite(scaler(logits)).all()
