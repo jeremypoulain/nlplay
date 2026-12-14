@@ -1,5 +1,6 @@
 import hashlib
 import importlib.util
+import logging
 import os
 import re
 import shutil
@@ -201,6 +202,103 @@ def test_dataset_refresh_keeps_the_previous_generation_until_publish(tmp_path, m
     assert new != old
     assert Path(new.train).parent == Path(new.test).parent
     assert Path(old.train).is_file() and Path(old.test).is_file()
+
+
+def _build_generation(info, staging):
+    for key in ("train", "test"):
+        _write_csv(staging / info[f"{key}_file_name"], [[0, key]], header=["target", "text"])
+
+
+def _generation_names(folder):
+    return {path.name for path in Path(folder).glob(".generation-*") if path.is_dir()}
+
+
+def _current_generation(manager):
+    return Path(manager.get_partition_paths().train).parent.name
+
+
+def test_dataset_refresh_removes_generations_older_than_the_previous(tmp_path, monkeypatch):
+    monkeypatch.setattr("nlplay.data.cache._build_hf_dataset", _build_generation)
+    monkeypatch.setattr("nlplay.data.cache._GENERATION_GRACE_SECONDS", 0)
+    manager = DSManager(DS.TWENTY_NEWS.value, cache_dir=tmp_path)
+    folder = Path(manager._get_ds_info()["dl_dest_folder"])
+    folder.mkdir(parents=True, exist_ok=True)
+    legacy = folder / "20_newsgroup_train.csv"
+    legacy.write_text("legacy\n", encoding="utf8")
+    archive = folder / "20_NEWS.tar.gz"
+    archive.write_text("archive\n", encoding="utf8")
+
+    generations = []
+    for _ in range(3):
+        manager._download(force_dl=True)
+        generations.append(_current_generation(manager))
+
+    assert _generation_names(folder) == set(generations[-2:])
+    assert Path(manager.get_partition_paths().train).is_file()
+    assert legacy.read_text(encoding="utf8") == "legacy\n"
+    assert archive.read_text(encoding="utf8") == "archive\n"
+
+
+def test_dataset_refresh_keeps_a_generation_referenced_by_another_identity(tmp_path, monkeypatch):
+    monkeypatch.setattr("nlplay.data.cache._build_hf_dataset", _build_generation)
+    monkeypatch.setattr("nlplay.data.cache._GENERATION_GRACE_SECONDS", 0)
+    manager = DSManager(DS.TWENTY_NEWS.value, cache_dir=tmp_path)
+    folder = Path(manager._get_ds_info()["dl_dest_folder"])
+
+    generations = []
+    for _ in range(2):
+        manager._download(force_dl=True)
+        generations.append(_current_generation(manager))
+    # Another cache identity sharing this dataset folder still points at the oldest generation.
+    (folder / ".current-other").write_text(f"{generations[0]}\n", encoding="utf8")
+
+    manager._download(force_dl=True)
+    generations.append(_current_generation(manager))
+
+    assert _generation_names(folder) == set(generations)
+
+
+def test_dataset_refresh_survives_a_generation_removal_error(tmp_path, monkeypatch, caplog):
+    monkeypatch.setattr("nlplay.data.cache._build_hf_dataset", _build_generation)
+    monkeypatch.setattr("nlplay.data.cache._GENERATION_GRACE_SECONDS", 0)
+    manager = DSManager(DS.TWENTY_NEWS.value, cache_dir=tmp_path)
+    folder = Path(manager._get_ds_info()["dl_dest_folder"])
+
+    generations = []
+    for _ in range(2):
+        manager._download(force_dl=True)
+        generations.append(_current_generation(manager))
+
+    real_rmtree = shutil.rmtree
+
+    def failing_rmtree(path, *args, **kwargs):
+        if Path(path).name.startswith(".generation-"):
+            raise OSError("generation still in use")
+        return real_rmtree(path, *args, **kwargs)
+
+    monkeypatch.setattr("nlplay.data.cache.shutil.rmtree", failing_rmtree)
+    with caplog.at_level(logging.DEBUG, logger="nlplay.data.cache"):
+        manager._download(force_dl=True)
+    generations.append(_current_generation(manager))
+
+    assert generations[-1] not in generations[:-1]
+    assert Path(manager.get_partition_paths().train).is_file()
+    assert _generation_names(folder) == set(generations)
+    assert any(
+        record.levelno == logging.DEBUG and generations[0] in record.getMessage() for record in caplog.records
+    )
+
+
+def test_dataset_refresh_keeps_a_recent_generation_another_process_is_publishing(tmp_path, monkeypatch):
+    monkeypatch.setattr("nlplay.data.cache._build_hf_dataset", _build_generation)
+    manager = DSManager(DS.TWENTY_NEWS.value, cache_dir=tmp_path)
+    folder = Path(manager._get_ds_info()["dl_dest_folder"])
+    manager._download(force_dl=True)
+    # Moved into the folder by a concurrent refresh that has not switched its pointer yet.
+    in_flight = folder / ".generation-in-flight"
+    in_flight.mkdir()
+    manager._download(force_dl=True)
+    assert in_flight.is_dir()
 
 
 @needs_parquet
