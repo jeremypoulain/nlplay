@@ -29,6 +29,5 @@ dependencies:
     - pyarrow>=14
     - safetensors>=0.8
     - optuna>=4.0
-    - hyperopt>=0.2.7  # training scripts only, not part of the published package
     - pytest>=8.0
     - pytest-xdist>=3.5

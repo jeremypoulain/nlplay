@@ -1,15 +1,13 @@
 import re
 import string
 from pprint import pprint
-import numpy as np
+import optuna
 import pandas as pd
-from hyperopt import fmin, tpe, Trials, space_eval, hp
 from sklearn.feature_extraction.text import CountVectorizer
 from sklearn.metrics import accuracy_score
-from sklearn.model_selection import KFold
-from sklearn.model_selection import cross_val_score
 from sklearn.pipeline import Pipeline
 from nlplay.data.cache import DSManager, DS
+from nlplay.experiments.tuning import create_study, make_sklearn_objective
 from nlplay.features.text_cleaner import base_cleaner
 from nlplay.models.sklearn.classifiers.skl_nbsvm import NBSVM
 from nlplay.utils.parlib import parallelApply
@@ -58,41 +56,24 @@ if __name__ == "__main__":
         ]
     )
 
-    # Parameter search space
-    space = {}
-    space["vect__ngram_range"] = hp.choice("vect__ngram_range", [(1, 2), (1, 3)])
-    space["vect__min_df"] = 1 + hp.randint("vect__min_df", 3)
-    space["clf__loss"] = hp.choice("clf__loss", ["log_loss", "hinge", "modified_huber"])
-    space["clf__alpha"] = hp.uniform("clf__alpha", 0.1, 1.0)
-    space["clf__sgd_alpha"] = hp.loguniform(
-        "clf__sgd_alpha", -8 * np.log(10), -3 * np.log(10)
-    )
+    # Parameter search space, given to each Optuna trial as set_params arguments
+    def suggest(trial):
+        return {
+            "vect__ngram_range": (1, trial.suggest_int("max_ngram", 2, 3)),
+            "vect__min_df": trial.suggest_int("vect__min_df", 1, 3),
+            "clf__loss": trial.suggest_categorical("clf__loss", ["log_loss", "hinge", "modified_huber"]),
+            "clf__alpha": trial.suggest_float("clf__alpha", 0.1, 1.0),
+            "clf__sgd_alpha": trial.suggest_float("clf__sgd_alpha", 1e-8, 1e-3, log=True),
+        }
 
-    # Define Hyperopt objective function - ie we want to maximize accuracy
-    def objective(params):
-        pipeline.set_params(**params)
-        shuffle = KFold(n_splits=5, shuffle=True, random_state=42)
-        score = cross_val_score(
-            pipeline, X_train, y_train, cv=shuffle, scoring="accuracy", n_jobs=-1
-        )
-        return 1 - score.mean()
+    # 5-fold cross-validated accuracy on the training data, the median pruner stops a trial
+    # after a fold when its running mean is below the median of the previous trials
+    objective = make_sklearn_objective(pipeline, suggest, X_train, y_train, cv=5, seed=42)
+    study = create_study(direction="maximize", seed=42, pruner="median", n_startup_trials=5)
+    study.optimize(objective, n_trials=15)
 
-    # The Trials object will store details of each iteration
-    trials = Trials()
-
-    # Run hyperparameter search using the tpe algorithm
-    best = fmin(
-        objective,
-        space,
-        algo=tpe.suggest,
-        max_evals=15,
-        trials=trials,
-        rstate=np.random.default_rng(42),
-    )
-
-    # Get the values of the optimal parameters
-    best_params = space_eval(space, best)
-
+    best_params = suggest(optuna.trial.FixedTrial(study.best_params))
+    print("Best CV accuracy : " + str(study.best_value))
     print("Best Parameters:")
     pprint(best_params)
 
@@ -104,12 +85,15 @@ if __name__ == "__main__":
     # Score with the test data
     y_preds = pipeline.predict(X_test)
     print("Test accuracy : " + str(accuracy_score(y_test, y_preds)))
-    # 100%|██████████| 15/15 [03:48<00:00, 15.23s/trial, best loss: 0.0809200000000001]
+    # Optuna, 15 trials (4 pruned), 12 min on an AMD Ryzen 7 9700X (CPU):
+    # Best CV accuracy : 0.91948
     # Best Parameters:
-    # {'clf__alpha': 0.8824203246567753,
+    # {'clf__alpha': 0.6775070183170271,
     #  'clf__loss': 'log_loss',
-    #  'clf__sgd_alpha': 0.0009659086370538275,
-    #  'vect__min_df': 3,
+    #  'clf__sgd_alpha': 0.0004046643682834122,
+    #  'vect__min_df': 2,
     #  'vect__ngram_range': (1, 3)}
-    # Training accuracy : 0.9962
-    # Test accuracy : 0.918
+    # Training accuracy : 0.9998
+    # Test accuracy : 0.91784
+    # Previously with hyperopt TPE (15 trials, best CV accuracy 0.91908, alpha 0.882, sgd_alpha 0.00097,
+    # min_df 3, ngram_range (1, 3)): test accuracy 0.918

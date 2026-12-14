@@ -89,6 +89,9 @@ against it needs these updates:
   from its `r` attribute.
 - `keras_preprocessing` is replaced by an internal tokenizer with the same semantics and
   JSON format (`NNDatasetGenerator`); existing `tokenizer.json` files still load.
+- The scikit-learn training scripts (`skl_nbsvm_train_script.py`, `skl_sgdlinear_train_script.py`) search their
+  hyperparameters with Optuna through `nlplay.experiments.tuning` instead of hyperopt, which is no longer a
+  dependency of the scripts: install `nlplay[tuning]` to run them.
 
 ### Documentation
 

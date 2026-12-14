@@ -1,16 +1,12 @@
-import re
-import string
 from pprint import pprint
-import numpy as np
+import optuna
 import pandas as pd
-from hyperopt import fmin, tpe, Trials, space_eval, hp
 from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.linear_model import SGDClassifier
 from sklearn.metrics import accuracy_score
-from sklearn.model_selection import KFold
-from sklearn.model_selection import cross_val_score
 from sklearn.pipeline import Pipeline
 from nlplay.data.cache import DSManager, DS
+from nlplay.experiments.tuning import create_study, make_sklearn_objective
 from nlplay.features.text_cleaner import base_cleaner
 from nlplay.utils.parlib import parallelApply
 
@@ -25,7 +21,7 @@ if __name__ == "__main__":
 
     # Data preparation
     df_train = pd.read_csv(train_csv)
-    df_train = df_train.sample(frac=1)
+    df_train = df_train.sample(frac=1, random_state=42)
     df_test = pd.read_csv(test_csv)
     if not use_preprocessed_cache:
         df_train[df_train.columns[0]] = parallelApply(
@@ -42,39 +38,28 @@ if __name__ == "__main__":
     X_test = df_test[df_test.columns[0]].tolist()
     y_test = df_test[df_test.columns[1]].tolist()
 
-    re_tok = re.compile("([%s“”¨«»®´·º½¾¿¡§£₤‘’])" % string.punctuation)
-    tokenizer = lambda x: re_tok.sub(r" \1 ", x).split()
-
     # Pipeline definition
     pipeline = Pipeline(
-        [("vect", TfidfVectorizer(sublinear_tf=True)), ("clf", SGDClassifier(loss="modified_huber"))]
+        [("vect", TfidfVectorizer(sublinear_tf=True)), ("clf", SGDClassifier(loss="modified_huber", random_state=42))]
     )
 
-    # Parameter search space
-    space = {}
-    space["vect__ngram_range"] = hp.choice("vect__ngram_range", [(1, 2), (1, 3)])
-    space["vect__min_df"] = 1 + hp.randint("vect__min_df", 5)
-    space["vect__max_df"] = hp.uniform("vect__max_df", 0.80, 1.0)
-    space["clf__alpha"] = hp.loguniform("clf__alpha", -9 * np.log(10), -4 * np.log(10))
+    # Parameter search space, given to each Optuna trial as set_params arguments
+    def suggest(trial):
+        return {
+            "vect__ngram_range": (1, trial.suggest_int("max_ngram", 2, 3)),
+            "vect__min_df": trial.suggest_int("vect__min_df", 1, 5),
+            "vect__max_df": trial.suggest_float("vect__max_df", 0.80, 1.0),
+            "clf__alpha": trial.suggest_float("clf__alpha", 1e-9, 1e-4, log=True),
+        }
 
-    # Define Hyperopt objective function - ie we want to maximize accuracy
-    def objective(params):
-        pipeline.set_params(**params)
-        shuffle = KFold(n_splits=5, shuffle=True)
-        score = cross_val_score(
-            pipeline, X_train, y_train, cv=shuffle, scoring="accuracy", n_jobs=-1
-        )
-        return 1 - score.mean()
+    # 5-fold cross-validated accuracy on the training data, the median pruner stops a trial
+    # after a fold when its running mean is below the median of the previous trials
+    objective = make_sklearn_objective(pipeline, suggest, X_train, y_train, cv=5, seed=42)
+    study = create_study(direction="maximize", seed=42, pruner="median", n_startup_trials=5)
+    study.optimize(objective, n_trials=15)
 
-    # The Trials object will store details of each iteration
-    trials = Trials()
-
-    # Run hyperparameter search using the tpe algorithm
-    best = fmin(objective, space, algo=tpe.suggest, max_evals=15, trials=trials)
-
-    # Get the values of the optimal parameters
-    best_params = space_eval(space, best)
-
+    best_params = suggest(optuna.trial.FixedTrial(study.best_params))
+    print("Best CV accuracy : " + str(study.best_value))
     print("Best Parameters:")
     pprint(best_params)
 
@@ -86,11 +71,14 @@ if __name__ == "__main__":
     # Score with the test data
     y_preds = pipeline.predict(X_test)
     print("Test accuracy : " + str(accuracy_score(y_test, y_preds)))
-    # 100%|██████████| 15/15 [06:42<00:00, 26.83s/trial, best loss: 0.09144000000000008]
+    # Optuna, 15 trials (4 pruned), 9 min on an AMD Ryzen 7 9700X (CPU):
+    # Best CV accuracy : 0.9106
     # Best Parameters:
-    # {'clf__alpha': 2.6877296252886694e-05,
-    #  'vect__max_df': 0.8482243048758884,
-    #  'vect__min_df': 1,
-    #  'vect__ngram_range': (1, 2)}
-    # Training accuracy : 1.0
-    # Test accuracy : 0.90696
+    # {'clf__alpha': 5.376864842887628e-05,
+    #  'vect__max_df': 0.8282308858318562,
+    #  'vect__min_df': 3,
+    #  'vect__ngram_range': (1, 3)}
+    # Training accuracy : 0.99976
+    # Test accuracy : 0.90856
+    # Previously with hyperopt TPE (15 trials, unseeded, best CV accuracy 0.90856, alpha 2.7e-05,
+    # max_df 0.848, min_df 1, ngram_range (1, 2)): test accuracy 0.90696
