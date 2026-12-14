@@ -163,7 +163,8 @@ def main():
     parser.add_argument("--seed", type=int, default=0, help="seed of every trial and of the sampler")
     parser.add_argument("--final-seeds", nargs="*", type=int, default=[0, 1, 2],
                         help="seeds of the final runs of the best values on test, none to skip them")
-    parser.add_argument("--study-name", default=None, help="name of the study, <model>_<tokenizer> by default")
+    parser.add_argument("--study-name", default=None,
+                        help="name of the study, <model>_<tokenizer>_<monitor> by default")
     parser.add_argument("--storage", default=None,
                         help="Optuna storage URL, or journal:<file> for a journal file shared by parallel workers, "
                              "a SQLite file in the output folder by default")
@@ -176,7 +177,9 @@ def main():
     # TF32 matrix products on Ampere and newer GPUs, no effect on older GPUs and on CPU
     torch.set_float32_matmul_precision("high")
 
-    study_name = args.study_name or f"{args.model}_{args.tokenizer}"
+    # The monitor is part of the default identity: scores of two metrics must not mix in one study.
+    # An explicit name is checked against the monitor recorded on the stored study by create_study.
+    study_name = args.study_name or f"{args.model}_{args.tokenizer}_{args.monitor}"
     output_folder = os.path.join(output_root, study_name)
     os.makedirs(output_folder, exist_ok=True)
     storage = args.storage or "sqlite:///" + os.path.join(output_folder, "study.db")
@@ -241,7 +244,7 @@ def main():
         fixed = optuna.trial.FixedTrial(study.best_params)
         results_file = os.path.join(output_folder, "final_results.csv")
         run_torch(f"{args.model}-tuned", lambda: build(fixed), train_ds, val_ds, test_ds, seeds=args.final_seeds,
-                  tokenizer=args.tokenizer, results_file=results_file,
+                  tokenizer=args.tokenizer, results_file=results_file, monitor=args.monitor,
                   model_output_folder=os.path.join(output_folder, "final"), **trainer_kwargs)
         with pd.option_context("display.width", 250, "display.max_columns", None, "display.precision", 4):
             print(summarize(pd.read_csv(results_file)))

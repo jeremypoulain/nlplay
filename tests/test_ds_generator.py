@@ -444,6 +444,69 @@ def test_sparse_csr_generator_batches_sparse_rows_for_the_linear_model(tmp_path)
     torch.testing.assert_close(restored.labels, sparse_train.labels)
 
 
+def test_ds_generator_punctuation_tokenizer_matches_between_cache_paths(tmp_path):
+    from nlplay.features.text_cleaner import kimyoon_text_cleaner
+
+    raw_texts = ["I can't! Good film.", "I can go. Bad film!"] * 6
+    labels = [1, 0] * 6
+    raw_csv = tmp_path / "raw.csv"
+    pd.DataFrame({"text": raw_texts, "label": labels}).to_csv(raw_csv, index=False)
+    # The preprocessed cache holds the cleaned texts: reading it passes no cleaner to the generator.
+    cached_csv = tmp_path / "cached.csv"
+    pd.DataFrame({"text": [kimyoon_text_cleaner(t) for t in raw_texts], "label": labels}).to_csv(
+        cached_csv, index=False)
+
+    direct = DSGenerator()
+    _, _, _ = direct.from_csv(
+        train_file=str(raw_csv), preprocess_func=kimyoon_text_cleaner, preprocess_ncore=1,
+        punctuation_tokenizer=True, ngram_range=(1, 1), min_df=1, max_features=None,
+        stop_words=None, ds_max_seq=16, val_size=0.0,
+    )
+    cached = DSGenerator()
+    _, _, _ = cached.from_csv(
+        train_file=str(cached_csv), preprocess_func=None, punctuation_tokenizer=True,
+        ngram_range=(1, 1), min_df=1, max_features=None, stop_words=None, ds_max_seq=16, val_size=0.0,
+    )
+    assert direct.vectorizer.index2w == cached.vectorizer.index2w
+    np.testing.assert_array_equal(direct.X_train, cached.X_train)
+    assert "!" in direct.vocab and direct.params["punctuation_tokenizer"] is True
+
+    # Neighbouring legacy behaviour: without the pin, the cleaner still selects the default tokenizer.
+    legacy = DSGenerator()
+    legacy.from_csv(
+        train_file=str(raw_csv), preprocess_func=kimyoon_text_cleaner, preprocess_ncore=1,
+        ngram_range=(1, 1), min_df=1, max_features=None, stop_words=None, ds_max_seq=16, val_size=0.0,
+    )
+    assert "!" not in legacy.vocab
+
+
+def test_exam_checkpoint_records_the_punctuation_tokenizer_choice(tmp_path):
+    from nlplay.features.text_cleaner import kimyoon_text_cleaner
+
+    train_csv = tmp_path / "train.csv"
+    pd.DataFrame({"text": ["I can't! Good film.", "I can go. Bad film!"] * 6,
+                  "label": [1, 0] * 6}).to_csv(train_csv, index=False)
+    ds = DSGenerator()
+    ds.from_csv(
+        train_file=str(train_csv), preprocess_func=kimyoon_text_cleaner, preprocess_ncore=1,
+        punctuation_tokenizer=True, ngram_range=(1, 1), min_df=1, max_features=None,
+        stop_words=None, ds_max_seq=16, val_size=0.0,
+    )
+    model = _tiny_exam(ds).eval()
+    checkpoint_path = tmp_path / "checkpoint_EXAM.pt"
+    save_exam_checkpoint(checkpoint_path, model, ds.vectorizer, ds_max_seq=16)
+
+    # Reloading supplies the same cleaner; the recorded tokenizer choice must survive the round trip,
+    # or the reloaded vectorizer would rebuild the vocabulary with the default tokenizer.
+    reloaded = load_exam_checkpoint(checkpoint_path, preprocess_func=kimyoon_text_cleaner)
+    assert reloaded.vectorizer.punctuation_tokenizer is True
+    assert reloaded.vectorizer.index2w == ds.vectorizer.index2w
+    texts = ["I can't! Good film."]
+    assert reloaded.encode(texts).tolist() == EXAMTextPredictor(
+        model, ds.vectorizer, seq_len=16, raw_preprocess_func=None
+    ).encode(texts).tolist()
+
+
 def test_ds_generator_bucketing_option(tmp_path):
     train_csv = tmp_path / "train.csv"
     texts = ["word " * (i % 7 + 1) + "end" for i in range(30)]

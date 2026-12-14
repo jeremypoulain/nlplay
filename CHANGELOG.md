@@ -56,6 +56,19 @@ too close to an existing PyPI project for PyPI to accept it.
 
 ### Fixed
 
+- Training scripts: the benchmark keeps one checkpoint folder per tokenizer condition instead of letting
+  later conditions overwrite earlier models; an Optuna study refuses to resume with a different monitor
+  than the one it was created for (the search scripts' default study names now carry the monitor, and the
+  final retraining monitors the searched metric); the embedding search applies `--max-length` (and
+  `--truncate-dim`) to Potion-8M, includes the CV fold count and seed in its study identity, and publishes
+  cached embeddings atomically so an interrupted save is rebuilt instead of failing every later run; the
+  Ettin, MinGRU and QRNN scripts seed before constructing the model, so `--seed` also fixes the initial
+  weights; cached empty documents are filled to `""` in the scikit-learn scripts instead of reaching the
+  vectorizer as NaN.
+- `DataVectorizer` and `DSGenerator.from_csv` take an explicit `punctuation_tokenizer` option, decoupled
+  from whether a preprocessing cleaner runs, so reading a preprocessed cache tokenizes exactly like
+  cleaning the raw texts (the default keeps the historical coupling, and EXAM checkpoints record the
+  choice). The legacy PyTorch training scripts pass `punctuation_tokenizer=True` for this.
 - CUDA loaders skip pinning sparse CSR batches on PyTorch 2.4.
 - `DiffGrad` is rewritten from the paper's update rule (same API, saved state and results up to float rounding),
   so it no longer derives from code published without a license.

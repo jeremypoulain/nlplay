@@ -19,7 +19,7 @@ from nlplay.models.pytorch.classifiers.qrnn import QRNN
 from nlplay.models.pytorch.optimizer.schedules import cosine_decay
 from nlplay.models.pytorch.sequence_dataset import SequenceDataset
 from nlplay.models.pytorch.trainer import PytorchModelTrainer
-from nlplay.models.pytorch.utils import weight_decay_param_groups
+from nlplay.models.pytorch.utils import set_seed, weight_decay_param_groups
 
 logging.basicConfig(format='%(asctime)s %(message)s', level=logging.INFO, datefmt="%Y-%m-%d %H:%M:%S")
 
@@ -60,6 +60,8 @@ train_ds = SequenceDataset(encoder.encode(X_train), y_train, max_len=max_len)
 val_ds = SequenceDataset(encoder.encode(X_val), y_val, max_len=max_len)
 test_ds = SequenceDataset(encoder.encode(X_test), y_test, max_len=max_len)
 
+# Seed before the embedding and linear layers are built; the trainer reseeds for training.
+set_seed(seed)
 model = QRNN(num_classes, encoder.vocab_size, embedding_size, drop_out=dropout, pooling="fo",
              kernel_size=kernel_size, num_layers=num_layers, hidden_size=hidden_size, dense=False)
 

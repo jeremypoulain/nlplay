@@ -199,7 +199,10 @@ def create_study(
         a log expected improvement acquisition: often fewer trials for a few continuous or integer parameters,
         but each suggestion costs more and grows with the number of trials; it falls back to independent random
         sampling for categorical parameters).
-    :returns: an Optuna study with the chosen sampler and pruner.
+    :returns: an Optuna study with the chosen sampler and pruner. The monitor is stored on the study: resuming
+        a stored study with a different monitor (or a direction incompatible with it) raises ValueError instead
+        of mixing scores of two metrics, while resuming with the same monitor continues the study. A study
+        stored before this check existed has no monitor recorded and adopts the monitor of its first resume.
     """
     optuna = _optuna()
     if sampler not in SAMPLERS:
@@ -216,7 +219,29 @@ def create_study(
         study_sampler = optuna.samplers.GPSampler(seed=seed, n_startup_trials=n_startup_trials)
     else:
         study_sampler = optuna.samplers.TPESampler(seed=seed, multivariate=True, n_startup_trials=n_startup_trials)
-    return optuna.create_study(
+    expected_direction = direction or study_direction(monitor)
+    study = optuna.create_study(
         study_name=study_name, storage=storage, sampler=study_sampler, pruner=study_pruner,
-        direction=direction or study_direction(monitor), load_if_exists=storage is not None,
+        direction=expected_direction, load_if_exists=storage is not None,
     )
+    # Optuna resumes a stored study as is, including a maximize study resumed for another maximize metric
+    # (accuracy vs f1_macro), silently mixing the two scores, and it does not check the direction either.
+    # The recorded monitor (and the stored direction) identify the study, so a resume that disagrees is
+    # refused; a study from before this check has neither recorded and adopts this monitor.
+    recorded_monitor = study.user_attrs.get("monitor")
+    if recorded_monitor is not None and recorded_monitor != monitor:
+        raise ValueError(
+            f"study {study.study_name!r} was created for monitor {recorded_monitor!r}, not {monitor!r}: "
+            "use a different study name or storage instead of resuming it for another metric"
+        )
+    expected_name = expected_direction if isinstance(expected_direction, str) else expected_direction.name.lower()
+    expected = (optuna.study.StudyDirection.MAXIMIZE if expected_name == "maximize"
+                else optuna.study.StudyDirection.MINIMIZE)
+    if study.direction != expected:
+        raise ValueError(
+            f"study {study.study_name!r} was created to {study.direction.name.lower()} its values, "
+            f"not to {expected_direction} them for monitor {monitor!r}: "
+            "use a different study name or storage instead of resuming it"
+        )
+    study.set_user_attr("monitor", monitor)
+    return study

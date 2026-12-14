@@ -38,6 +38,10 @@ if __name__ == "__main__":
     # Data preparation, base_cleaner lowercases and splits the punctuation as in GloVe 6B
     df_train = pd.read_csv(train_csv)
     df_test = pd.read_csv(test_csv)
+    # An empty review is an empty CSV field, which read_csv returns as NaN: downstream code splits and
+    # tokenizes strings (the cleaner would have turned NaN into "" on the direct path).
+    df_train[df_train.columns[0]] = df_train[df_train.columns[0]].fillna("")
+    df_test[df_test.columns[0]] = df_test[df_test.columns[0]].fillna("")
     X_train = df_train[df_train.columns[0]]
     if not use_preprocessed_cache:
         X_train = parallelApply(X_train, base_cleaner, 3)

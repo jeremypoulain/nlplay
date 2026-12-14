@@ -159,7 +159,7 @@ def save_exam_checkpoint(path, model, vectorizer, *, ds_max_seq=None, raw_prepro
             "vocabulary": vocabulary,
             "vectorizer_config": {
                 key: getattr(vectorizer, key) for key in ("ngram_range", "stop_words", "use_unk_tok")
-            },
+            } | {"punctuation_tokenizer": getattr(vectorizer, "punctuation_tokenizer", None)},
             "ds_max_seq": model.max_sent_len if ds_max_seq is None else ds_max_seq,
             "preprocess_func": _cleaner_identity(vectorizer.preprocess_func),
             "raw_preprocess_func": _cleaner_identity(raw_preprocess_func),

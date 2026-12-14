@@ -31,8 +31,12 @@ if __name__ == "__main__":
 
     # Data preparation
     df_train = pd.read_csv(train_csv)
+    # An empty review is an empty CSV field, which read_csv returns as NaN: the tokenizer needs strings
+    # (the cleaner would have turned NaN into "" on the direct path).
+    df_train[df_train.columns[0]] = df_train[df_train.columns[0]].fillna("")
     df_train = df_train.sample(frac=1, random_state=42)
     df_test = pd.read_csv(test_csv)
+    df_test[df_test.columns[0]] = df_test[df_test.columns[0]].fillna("")
     if not use_preprocessed_cache:
         df_train[df_train.columns[0]] = parallelApply(
             df_train[df_train.columns[0]], base_cleaner, 3

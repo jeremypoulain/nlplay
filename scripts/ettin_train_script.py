@@ -23,7 +23,7 @@ from nlplay.models.pytorch.classifiers.ettin import DEFAULT_MODEL, EttinClassifi
 from nlplay.models.pytorch.optimizer.schedules import cosine_decay
 from nlplay.models.pytorch.sequence_dataset import SequenceDataset
 from nlplay.models.pytorch.trainer import PytorchModelTrainer
-from nlplay.models.pytorch.utils import weight_decay_param_groups
+from nlplay.models.pytorch.utils import set_seed, weight_decay_param_groups
 
 logging.basicConfig(format='%(asctime)s %(message)s', level=logging.INFO, datefmt="%Y-%m-%d %H:%M:%S")
 
@@ -61,6 +61,8 @@ def main():
 
     train_ds, val_ds, test_ds = to_dataset(X_train, y_train), to_dataset(X_val, y_val), to_dataset(X_test, y_test)
 
+    # Seed before the classifier head is built; the trainer reseeds with the same seed for training.
+    set_seed(args.seed)
     model = EttinClassifier(num_classes, pooling=args.pooling, train_encoder=args.train_encoder,
                             encoder=encoder, tokenizer=tokenizer)
     # A linear probe tolerates 1e-3; fine-tuning a pretrained encoder does not

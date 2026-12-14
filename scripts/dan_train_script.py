@@ -40,7 +40,7 @@ num_workers = 1
 # Data preparation
 ds = DSGenerator()
 train_ds, val_ds, test_ds = ds.from_csv(train_file=train_csv, val_file=val_csv, test_file=test_csv, val_size=0.1, ngram_range=ngram_range, stop_words=stop_words,
-                               max_features=max_features, preprocess_func=None if use_preprocessed_cache else preprocess_func, preprocess_ncore=3,
+                               max_features=max_features, preprocess_func=None if use_preprocessed_cache else preprocess_func, preprocess_ncore=3, punctuation_tokenizer=True,
                                ds_max_seq=max_seq)
 
 vecs = get_pretrained_vecs(input_vec_file=pretrained_vec, target_vocab=ds.vocab,

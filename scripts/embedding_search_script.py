@@ -13,6 +13,7 @@ import hashlib
 import json
 import logging
 import os
+import tempfile
 import time
 
 import numpy as np
@@ -40,7 +41,13 @@ output_root = os.path.join(os.path.expanduser("~"), "nlplay_benchmarks", "embedd
 
 def make_encoder(args):
     if args.model == "Potion-8M":
-        return Model2VecEncoder()
+        # Only the requested settings: an omitted cap keeps the encoder default (512), not no cap.
+        options = {}
+        if args.max_length is not None:
+            options["max_length"] = args.max_length
+        if args.truncate_dim is not None:
+            options["truncate_dim"] = args.truncate_dim
+        return Model2VecEncoder(**options)
     options = dict(device=args.device, batch_size=args.batch_size, max_seq_length=args.max_length,
                    model_dtype=args.dtype)
     if args.model == "LEAF-MT":
@@ -50,23 +57,51 @@ def make_encoder(args):
     return LeafMTEncoder(model_name=ETTIN_17M, **options)
 
 
+def _publish_atomically(path, write):
+    """Publish a file only once written in full: write to a temp file in the same folder, then replace."""
+    directory = os.path.dirname(os.path.abspath(path))
+    os.makedirs(directory, exist_ok=True)
+    fd, tmp_path = tempfile.mkstemp(dir=directory, prefix=os.path.basename(path) + ".", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            write(fh)
+        # mkstemp creates 0600 files; a cache other users or workers may read gets the usual 0644.
+        try:
+            os.chmod(tmp_path, 0o644)
+        except OSError:
+            pass
+        os.replace(tmp_path, path)
+    except BaseException:
+        try:
+            os.unlink(tmp_path)
+        except OSError:
+            pass
+        raise
+
+
 def encode_cached(args, X_train, X_test, cache_dir):
     """Train and test embeddings, read from the cache when these encoder settings were already encoded."""
     settings = {key: getattr(args, key) for key in ("model", "max_length", "truncate_dim", "dtype")}
     key = hashlib.sha1(json.dumps(settings, sort_keys=True).encode()).hexdigest()[:12]
     paths = [os.path.join(cache_dir, f"{args.model}_{key}_{part}.npy") for part in ("train", "test")]
     if all(os.path.isfile(path) for path in paths):
-        logging.info("Embeddings %s read from the cache %s", settings, cache_dir)
-        return [np.load(path) for path in paths]
+        try:
+            vectors = [np.load(path) for path in paths]
+        except (EOFError, OSError, ValueError) as error:
+            # A save interrupted by the old in-place write left a truncated array behind: rebuild it
+            # instead of failing on every later run that finds both files present.
+            logging.warning("Cached embeddings %s are incomplete (%s), encoding again", settings, error)
+        else:
+            logging.info("Embeddings %s read from the cache %s", settings, cache_dir)
+            return vectors
     encoder = make_encoder(args)
     start = time.perf_counter()
     vectors = [encoder.fit_transform(X_train), encoder.transform(X_test)]
     logging.info("%s encoded train and test in %.1fs, %s", args.model, time.perf_counter() - start, settings)
-    os.makedirs(cache_dir, exist_ok=True)
     for path, array in zip(paths, vectors):
-        np.save(path, array)
-    with open(os.path.join(cache_dir, f"{args.model}_{key}.json"), "w") as fh:
-        json.dump(settings, fh)
+        _publish_atomically(path, lambda fh, array=array: np.save(fh, array))
+    _publish_atomically(os.path.join(cache_dir, f"{args.model}_{key}.json"),
+                        lambda fh: fh.write(json.dumps(settings).encode()))
     return vectors
 
 
@@ -93,7 +128,9 @@ def main():
     args = parser.parse_args()
     torch.set_float32_matmul_precision("high")
 
-    study_name = f"{args.model}_len{args.max_length}_dim{args.truncate_dim}_{args.dtype}"
+    # cv and seed define the folds a trial is scored on, so they belong to the study identity: resuming
+    # with another fold count or seed must not rank old scores as comparable to new ones.
+    study_name = f"{args.model}_len{args.max_length}_dim{args.truncate_dim}_{args.dtype}_cv{args.cv}_seed{args.seed}"
     output_folder = os.path.join(output_root, study_name)
     os.makedirs(output_folder, exist_ok=True)
 
