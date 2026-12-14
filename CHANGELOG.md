@@ -1,0 +1,48 @@
+# Changelog
+
+All notable changes to nlplay are documented here, following
+[Keep a Changelog](https://keepachangelog.com/) and semantic versioning.
+
+## [0.1.0] - 2026-12-14
+
+First public release on PyPI.
+
+### Added
+
+- Packaging: `pyproject.toml` (MIT license, `nlplay.__version__`), package data
+  (`cache_config.yml`, SRU C++/CUDA sources), `LICENSE` and `NOTICE` attributions.
+- Optional extras: `nlplay[hf]` (transformers, sentence-transformers, tokenizers,
+  huggingface_hub, safetensors), `nlplay[tuning]` (Optuna), `nlplay[fasttext]`
+  (source-only fastText), `nlplay[dev]` (pytest), `nlplay[all]`.
+- GitHub Actions: CPU test suite on pull requests, trusted-publishing release on `v*` tags
+  (tests and a tag/version check first), manual TestPyPI rehearsal workflow.
+
+### Conventions
+
+- Partitions come in the usual train, validation, test order:
+  `DSManager.get_partition_paths()` and the `from_csv` / `from_numpy` of every dataset
+  generator return `nlplay.data.Partitions(train, val, test)`, a named tuple of three
+  fields where a partition that was not given is `None`. Unpack it as
+  `train_ds, val_ds, test_ds = ...` or read `.train`, `.val`, `.test`. The arguments after
+  the training file, and `val_ds` / `test_ds` of `PytorchModelTrainer`, are keyword-only.
+- Optional dependencies are imported lazily: the core install imports without them, and
+  a feature that needs one raises an `ImportError` naming the extra to install.
+- The library logs through module loggers (`logging.getLogger("nlplay....")`) and never
+  configures logging: configure it in your application.
+- Vocabulary ids are deterministic: `DataVectorizer` (used by `DSGenerator`) numbers its
+  vocabulary in sorted order, the same in every process.
+
+### Coming from the GitHub code
+
+nlplay was used from its GitHub repository before this first release. Code written
+against it needs these updates:
+
+- `NBSVMDatasetGenerator` returned its Naive Bayes ratios before the datasets: read them
+  from its `r` attribute.
+- `keras_preprocessing` is replaced by an internal tokenizer with the same semantics and
+  JSON format (`NNDatasetGenerator`); existing `tokenizer.json` files still load.
+
+### Documentation
+
+- Readme ready for PyPI: absolute logo URLs, `pip install nlplay[...]` extras, a
+  dedicated fastText section; the to-do list moves to `ROADMAP.md`.
