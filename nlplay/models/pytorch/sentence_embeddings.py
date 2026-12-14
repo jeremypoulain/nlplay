@@ -24,17 +24,52 @@ from nlplay.features.sentence_embeddings import sif_weights, usif_a, usif_weight
 from nlplay.models.pytorch.utils import padding_mask
 
 
+def _counts_as_array(word_counts) -> np.ndarray:
+    """Word counts as a float64 numpy array, including tensor counts on any device (detached to host)."""
+    if isinstance(word_counts, torch.Tensor):
+        # Via float64: NumPy has no bfloat16 view, and CUDA counts cannot be shared with the host
+        return word_counts.detach().to(device="cpu", dtype=torch.float64).numpy()
+    return np.asarray(word_counts, dtype=np.float64)
+
+
 class _WeightedAverageEmbedding(nn.Module):
-    def __init__(self, embedding_matrix, word_weights: np.ndarray, padding_idx: int | None, update_embedding: bool):
+    def __init__(self, embedding_matrix, word_weights, padding_idx: int | None, update_embedding: bool):
         super().__init__()
-        weights = torch.as_tensor(np.asarray(embedding_matrix), dtype=torch.float32)
+        if isinstance(embedding_matrix, torch.Tensor):
+            # Detach and clone so a requires-grad or CUDA tensor (e.g. an nn.Embedding weight) works and
+            # the new embedding owns a parameter independent of the caller's tensor
+            weights = embedding_matrix.detach().to(dtype=torch.float32).clone()
+        else:
+            weights = torch.as_tensor(np.asarray(embedding_matrix), dtype=torch.float32)
         if weights.dim() != 2 or len(word_weights) != weights.size(0):
             raise ValueError("embedding_matrix must have shape (vocabulary_size, dim) and match word_counts")
         self.embedding = nn.Embedding.from_pretrained(weights, freeze=not update_embedding, padding_idx=padding_idx)
-        self.register_buffer("word_weights", torch.as_tensor(word_weights, dtype=torch.float32))
+        if isinstance(word_weights, torch.Tensor):
+            weights_buffer = word_weights.detach().to(device=weights.device, dtype=torch.float32)
+        else:
+            weights_buffer = torch.as_tensor(
+                np.asarray(word_weights), dtype=torch.float32, device=weights.device
+            )
+        self.register_buffer("word_weights", weights_buffer)
         dim = weights.size(1)
-        self.register_buffer("components", torch.zeros(0, dim))
-        self.register_buffer("lambdas", torch.zeros(0))
+        self.register_buffer("components", torch.zeros(0, dim, device=weights.device))
+        self.register_buffer("lambdas", torch.zeros(0, device=weights.device))
+
+    def _load_from_state_dict(self, state_dict, prefix, local_metadata, strict, missing_keys, unexpected_keys,
+                              error_msgs):
+        # A fitted checkpoint holds (n_components, dim) / (n_components,) components while a fresh
+        # instance holds empty buffers: resize (keeping this instance's dtype and device) so the
+        # checkpoint copies in, then let the default loader copy and check the values
+        for name in ("components", "lambdas"):
+            checkpoint = state_dict.get(prefix + name)
+            current = self._buffers[name]
+            if (torch.is_tensor(checkpoint) and checkpoint.dim() == current.dim()
+                    and tuple(checkpoint.shape) != tuple(current.shape)
+                    and (name == "lambdas" or checkpoint.size(1) == current.size(1))):
+                self._buffers[name] = current.new_empty(tuple(checkpoint.shape))
+        return super()._load_from_state_dict(
+            state_dict, prefix, local_metadata, strict, missing_keys, unexpected_keys, error_msgs
+        )
 
     def _normalize(self, vectors: torch.Tensor, mask: torch.Tensor) -> torch.Tensor:
         return vectors
@@ -77,8 +112,11 @@ class _WeightedAverageEmbedding(nn.Module):
         # Right singular vectors of V are the eigenvectors of V^T V, singular values = sqrt(eigenvalues)
         eigenvalues, eigenvectors = torch.linalg.eigh(gram)
         top = eigenvalues.argsort(descending=True)[:n_components]
-        self.components = eigenvectors[:, top].T.float().contiguous()
-        self.lambdas = self._lambdas(eigenvalues[top].clamp(min=0).sqrt()).float()
+        # Keep the module dtype (e.g. after .double() / .half()): the components multiply the averaged
+        # vectors in forward, which rejects a different floating dtype
+        dtype = self.embedding.weight.dtype
+        self.components = eigenvectors[:, top].T.to(dtype=dtype).contiguous()
+        self.lambdas = self._lambdas(eigenvalues[top].clamp(min=0).sqrt()).to(dtype=dtype)
         return self
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
@@ -110,7 +148,7 @@ class SIFEmbedding(_WeightedAverageEmbedding):
         :param padding_idx: padding token id, excluded from the average.
         :param update_embedding: train (True) or freeze (False) the word vectors.
         """
-        counts = np.asarray(word_counts, dtype=np.float64)
+        counts = _counts_as_array(word_counts)
         if (counts < 0).any() or not counts.sum() > 0:
             raise ValueError("word_counts must be non-negative with a positive total")
         super().__init__(embedding_matrix, sif_weights(counts / counts.sum(), a), padding_idx, update_embedding)
@@ -146,7 +184,7 @@ class USIFEmbedding(_WeightedAverageEmbedding):
         """
         if normalize not in ("reference", "l2", "none"):
             raise ValueError(f"Unknown normalize: {normalize}")
-        counts = np.asarray(word_counts, dtype=np.float64)
+        counts = _counts_as_array(word_counts)
         known = counts > 0
         if padding_idx is not None:
             known[padding_idx] = False

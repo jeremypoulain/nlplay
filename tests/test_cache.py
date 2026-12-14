@@ -426,7 +426,7 @@ def test_word_vector_manager_does_not_publish_an_interrupted_download(tmp_path, 
 GLOVE = "the 0.1 0.2 0.3\nnan 1 2 3\nnew york 4 5 6\nthe 7 8 9\n"
 
 
-def test_load_word_vectors_converts_once(tmp_path):
+def test_load_word_vectors_converts_once(tmp_path, monkeypatch):
     vec_file = tmp_path / "glove.txt"
     vec_file.write_text(GLOVE, encoding="utf8")
 
@@ -438,6 +438,16 @@ def test_load_word_vectors_converts_once(tmp_path):
     assert meta["dim"] == 3
     assert meta["mean"] == pytest.approx(values.mean()) and meta["std"] == pytest.approx(values.std())
     assert all(os.path.exists(tmp_path / f) for f in ("glove.npy", "glove.vocab.txt", "glove.meta.json"))
+
+    # an unchanged source is served from the sidecars, without reconverting
+    def _forbidden(*args, **kwargs):
+        raise AssertionError("unchanged word vectors were reconverted")
+
+    with monkeypatch.context() as patch:
+        patch.setattr("nlplay.data.cache._convert_word_vectors", _forbidden)
+        cached_words, cached_vectors, cached_meta = load_word_vectors(str(vec_file))
+    assert cached_words == words and cached_meta == meta
+    np.testing.assert_array_equal(cached_vectors, values.astype(np.float32))
 
     # a changed source is converted again
     vec_file.write_text("a 1 1 1\n", encoding="utf8")
@@ -485,6 +495,32 @@ def test_get_pretrained_vecs(tmp_path):
 
     with pytest.raises(ValueError, match="dimension 3"):
         get_pretrained_vecs(str(vec_file), vocab, dim=300)
+
+
+def test_word_vectors_on_a_read_only_source_load_without_sidecars(tmp_path):
+    vec_file = tmp_path / "glove.txt"
+    vec_file.write_text(GLOVE, encoding="utf8")
+    header_file = tmp_path / "wiki.vec"
+    header_file.write_text("2 2\nhello 1 2\nworld 5 6\n", encoding="utf8")
+    vocab = {"<pad>": 0, "the": 1, "nan": 2}
+
+    os.chmod(tmp_path, 0o555)
+    try:
+        words, vectors, meta = load_word_vectors(str(vec_file))
+        header_words, header_vectors, header_meta = load_word_vectors(str(header_file))
+        matrix = get_pretrained_vecs(str(vec_file), vocab, dim=3)
+    finally:
+        os.chmod(tmp_path, 0o755)
+
+    assert words == ["the", "nan", "new york", "the"] and vectors.shape == (4, 3)
+    assert meta["dim"] == 3 and meta["count"] == 4
+    assert header_words == ["hello", "world"] and header_vectors.tolist() == [[1, 2], [5, 6]]
+    assert header_meta["dim"] == 2
+    np.testing.assert_allclose(matrix[1], [7, 8, 9])
+    np.testing.assert_allclose(matrix[2], [1, 2, 3])
+    if hasattr(os, "geteuid") and os.geteuid() != 0:
+        # Nothing could be written next to the sources, and the writable case above still caches
+        assert not (tmp_path / "glove.npy").exists() and not (tmp_path / "wiki.meta.json").exists()
 
 
 def test_cache_manager_size_and_clear(tmp_path):

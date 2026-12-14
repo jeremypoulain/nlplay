@@ -109,10 +109,14 @@ def random_lengths(n=1000, seed=0):
 
 @pytest.mark.parametrize("shuffle", [True, False])
 @pytest.mark.parametrize("batch_size,max_tokens", [(32, None), (None, 2000), (16, 2000)])
-def test_bucket_sampler_covers_every_index_once(shuffle, batch_size, max_tokens):
+@pytest.mark.parametrize("pair", [False, True])
+def test_bucket_sampler_covers_every_index_once(shuffle, batch_size, max_tokens, pair):
     lengths = random_lengths()
-    sampler = LengthBucketBatchSampler(lengths, batch_size=batch_size, max_tokens=max_tokens, shuffle=shuffle,
+    # Pair datasets pass two-column widths (premise, hypothesis) to the sampler
+    widths = np.column_stack((lengths, lengths[::-1])) if pair else lengths
+    sampler = LengthBucketBatchSampler(widths, batch_size=batch_size, max_tokens=max_tokens, shuffle=shuffle,
                                        generator=torch.Generator().manual_seed(0))
+    clipped = np.maximum(np.asarray(widths), 1) if pair else None
     for _ in range(2):
         expected_len = len(sampler)
         batches = list(sampler)
@@ -122,7 +126,11 @@ def test_bucket_sampler_covers_every_index_once(shuffle, batch_size, max_tokens)
             if batch_size is not None:
                 assert len(batch) <= batch_size
             if max_tokens is not None and len(batch) > 1:
-                assert len(batch) * max(max(lengths[i], 1) for i in batch) <= max_tokens
+                if pair:
+                    widest = clipped[batch].max(axis=0).sum()
+                    assert len(batch) * widest <= max_tokens
+                else:
+                    assert len(batch) * max(max(lengths[i], 1) for i in batch) <= max_tokens
 
 
 def padded_tokens(batches, lengths):

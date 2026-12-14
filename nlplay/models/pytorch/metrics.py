@@ -61,9 +61,11 @@ def predict_logits(model, data_loader, device):
     logits, targets = torch.cat(logits), torch.cat(targets)
     order = getattr(getattr(data_loader, "batch_sampler", None), "last_order", None)
     if order is not None and len(order) == len(logits):
-        index = torch.as_tensor(order)
-        logits = torch.empty_like(logits).index_copy_(0, index, logits)
-        targets = torch.empty_like(targets).index_copy_(0, index, targets)
+        # Sort by the retained dataset indices instead of copying to them as destinations: with
+        # drop_last the indices are sparse (a kept index can exceed the number of retained rows)
+        position = torch.argsort(torch.as_tensor(order), stable=True)
+        logits = logits[position]
+        targets = targets[position]
     return logits, targets
 
 

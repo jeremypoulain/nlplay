@@ -15,7 +15,7 @@ from nlplay.models.pytorch.metrics import (
     predict,
     predict_logits,
 )
-from nlplay.models.pytorch.sequence_dataset import SequenceDataset
+from nlplay.models.pytorch.sequence_dataset import LengthBucketBatchSampler, SequenceDataset
 
 
 class _Fixed(nn.Module):
@@ -142,6 +142,24 @@ def test_predictions_of_length_bucketed_batches_follow_the_dataset_order():
     # The batches go by length, the predictions come back in the dataset order
     assert targets.tolist() == list(range(len(lengths)))
     assert logits[:, 0].tolist() == [float(n) for n in lengths]
+
+
+@pytest.mark.parametrize("lengths,batch_size,kept", [
+    # The finding case: the kept dataset indices [1, 2] cannot be destinations in a 2-row output
+    ([3, 1, 2], 2, [1, 2]),
+    # Kept indices arrive out of dataset order and the longest row is dropped
+    ([5, 1, 4, 2, 6], 2, [0, 1, 2, 3]),
+])
+def test_predictions_with_drop_last_follow_the_retained_dataset_order(lengths, batch_size, kept):
+    sequences = [np.arange(1, n + 1) for n in lengths]
+    ds = SequenceDataset(sequences, list(range(len(lengths))), max_len=10)
+    sampler = LengthBucketBatchSampler(lengths, batch_size=batch_size, shuffle=False, drop_last=True)
+    loader = DataLoader(ds, batch_sampler=sampler, collate_fn=ds.collate_fn)
+    logits, targets = predict_logits(_LengthModel(), loader, torch.device("cpu"))
+    # Only the retained rows come back, sorted by their dataset index
+    assert targets.tolist() == kept
+    assert logits[:, 0].tolist() == [float(lengths[i]) for i in kept]
+    assert sampler.last_order and sorted(sampler.last_order) == kept
 
 
 class _NumpyProba(_Fixed):

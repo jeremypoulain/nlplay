@@ -66,6 +66,34 @@ def test_preprocess_func_is_applied(csv_files):
     assert len(train_ds) == 10
 
 
+def test_refit_without_pretrained_vectors_forgets_the_previous_fit(csv_files, tmp_path):
+    vec_file = tmp_path / "vectors.vec"
+    vec_file.write_text("3 2\nhello 1 0\nmovie 0 1\nzebra 0.5 0.5\n", encoding="utf8")
+
+    ds = FastTextDatasetGenerator()
+    ds.from_csv(csv_files["train"], pretrained_vec_file=str(vec_file), word_ngrams=1, bucket=1000)
+    assert ds.pretrained_words == ["hello", "movie", "zebra"]
+    assert ds.pretrained_vectors.shape == (3, 2)
+    assert "zebra" in ds.featurizer.word2id_ and "hello" in ds.featurizer.word2id_
+
+    # No vector file on the refit: nothing of the previous fit may leak into vocabulary or features
+    train_ds = ds.from_csv(csv_files["train"], word_ngrams=1, bucket=1000).train
+    assert ds.pretrained_words is None and ds.pretrained_vectors is None
+    assert ds.params["pretrained_vec_file"] is None
+    assert "zebra" not in ds.featurizer.word2id_ and "hello" not in ds.featurizer.word2id_
+
+    fresh = FastTextDatasetGenerator()
+    fresh_train = fresh.from_csv(csv_files["train"], word_ngrams=1, bucket=1000).train
+    assert ds.featurizer.word2id_ == fresh.featurizer.word2id_
+    assert ds.num_features == fresh.num_features
+    for got, expected in zip(train_ds.features, fresh_train.features):
+        assert np.array_equal(got, expected)
+
+    # Giving a file again loads it again
+    ds.from_csv(csv_files["train"], pretrained_vec_file=str(vec_file), word_ngrams=1, bucket=1000)
+    assert ds.pretrained_words == ["hello", "movie", "zebra"] and "zebra" in ds.featurizer.word2id_
+
+
 def test_length_bucketing_batches_texts_of_similar_lengths(csv_files):
     plain = FastTextDatasetGenerator().from_csv(csv_files["train"], word_ngrams=2, bucket=1000).train
     assert plain.batch_sampler(4, shuffle=False) is None

@@ -776,12 +776,14 @@ class NNDatasetGenerator(object):
         self.ngram_range = ngram_range
         self.token_indice = {}
         sequences = self.tokenizer.texts_to_sequences(texts)
+        # The tokenizer treats a falsy num_words (0 or None) as no cutoff, size the vocabulary the same way
+        cutoff = max_features if max_features else None
         if ngram_range[1] > 1:
             ngrams = {gram for seq in sequences for n in range(2, ngram_range[1] + 1)
                       for gram in self.create_ngram_set(seq, n)}
-            start = (max_features if max_features is not None else len(self.tokenizer.word_index)) + 1
+            start = (cutoff if cutoff is not None else len(self.tokenizer.word_index)) + 1
             self.token_indice = {gram: i for i, gram in enumerate(sorted(ngrams), start)}
-        self.vocab_size = max_features if max_features is not None else len(self.tokenizer.word_index) + 1
+        self.vocab_size = cutoff if cutoff is not None else len(self.tokenizer.word_index) + 1
         if self.token_indice:
             self.vocab_size = max(self.token_indice.values()) + 1
         self.vocab = {word: i for word, i in self.tokenizer.word_index.items() if i < self.vocab_size}
@@ -1047,7 +1049,7 @@ def encode_batch(features: Sequence[np.ndarray]) -> tuple[torch.Tensor, torch.Te
     :returns: (flat feature ids, offsets) for HashedFastText(x, offsets), no padding involved.
     """
     lengths = torch.tensor([len(f) for f in features], dtype=torch.long)
-    offsets = torch.cat([torch.zeros(1, dtype=torch.long), lengths.cumsum(0)[:-1]])
+    offsets = torch.cat([torch.zeros(1, dtype=torch.long), lengths.cumsum(0)[:-1]]) if len(features) else lengths
     flat = np.concatenate(features) if len(features) else np.zeros(0, dtype=np.int64)
     return torch.as_tensor(flat, dtype=torch.long), offsets
 
@@ -1196,6 +1198,9 @@ class FastTextDatasetGenerator(object):
             self.pretrained_words, self.pretrained_vectors = read_word_vectors(
                 pretrained_vec_file
             )
+        else:
+            # A refit without a vector file must not keep the previous fit's words
+            self.pretrained_words = self.pretrained_vectors = None
         self.featurizer = FastTextFeaturizer(
             word_ngrams=word_ngrams,
             minn=minn,
