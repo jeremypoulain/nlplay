@@ -15,7 +15,7 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
-from nlplay.utils.plotting import plot_axes
+from nlplay.utils.plotting import SERIES_COLORS, percent_axis, plot_axes
 
 logger = logging.getLogger(__name__)
 
@@ -179,20 +179,35 @@ class DatasetReport:
 
 
 def _plot_token_lengths(plot_path, token_lengths: dict[str, list[int]]) -> None:
-    max_length = max((max(lengths) for lengths in token_lengths.values() if lengths), default=0)
-    bins = int(min(50, max(10, max_length))) if max_length else 10
+    present = {name: np.asarray(lengths, dtype=float) for name, lengths in token_lengths.items() if len(lengths)}
+    # A few very long documents would squash the distribution into the left edge: the axis stops at the 99th
+    # percentile of all lengths, and the legend gives each partition's median and 95th percentile
+    every = np.concatenate(list(present.values())) if present else np.zeros(1)
+    limit = max(float(np.percentile(every, 99)), 1.0)
+    cut = bool(every.max() > limit)
+    bins = np.linspace(0, limit, int(min(50, max(10, limit))) + 1)
     path = Path(plot_path)
     path.parent.mkdir(parents=True, exist_ok=True)
     # plot_axes draws on a pyplot-free Figure: no backend switch, no global state
     with plot_axes(output_path=path) as ax:
-        for name, lengths in token_lengths.items():
-            if lengths:
-                ax.hist(lengths, bins=bins, alpha=0.5, label=name)
-        ax.set_xlabel("Token length")
+        for i, (name, lengths) in enumerate(present.items()):
+            color = SERIES_COLORS[i % len(SERIES_COLORS)]
+            # Shares, not counts: partitions of different sizes stay comparable
+            share, edges = np.histogram(lengths, bins=bins)
+            share = share / len(lengths)
+            label = f"{name}  median {np.median(lengths):,.0f} · p95 {np.percentile(lengths, 95):,.0f}"
+            ax.stairs(share, edges, color=color, linewidth=1.5, label=label)
+            if i == 0:
+                ax.stairs(share, edges, color=color, alpha=0.10, fill=True)
+        ax.set_xlim(0, limit)
+        ax.set_ylim(bottom=0)
+        percent_axis(ax.yaxis)
+        ax.set_xlabel(f"Tokens per document (axis cut at the 99th percentile, {limit:,.0f})" if cut
+                      else "Tokens per document")
         ax.set_ylabel("Documents")
         ax.set_title("Token length per partition")
-        if ax.get_legend_handles_labels()[0]:
-            ax.legend()
+        if present:
+            ax.legend(loc="upper right")
     logger.info("Dataset report token length histogram saved to %s", plot_path)
 
 

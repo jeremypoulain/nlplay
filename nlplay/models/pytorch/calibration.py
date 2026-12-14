@@ -21,7 +21,7 @@ import torch.nn.functional as F
 from torch import nn
 
 from nlplay.models.pytorch.metrics import as_logits, predict, predict_logits
-from nlplay.utils.plotting import plot_axes
+from nlplay.utils.plotting import INK_SECONDARY, SERIES_COLORS, SURFACE, percent_axis, plot_axes
 
 logger = logging.getLogger(__name__)
 
@@ -333,27 +333,48 @@ def plot_reliability_diagram(results: dict | list, labels=None, ax=None, show=Fa
     with plot_axes(ax, show=show, output_path=output_path, **subplots_kw) as axes:
         ax, hist_ax = axes if new_figure else (axes, None)
         if new_figure:
-            ax.figure.set_size_inches(5, 6.5)
-        ax.plot([0, 1], [0, 1], linestyle="--", color="grey", label="perfect calibration")
-        for res, label in zip(results, labels):
+            ax.figure.set_size_inches(5.2, 6.4)
+            ax.grid(axis="x")
+        ax.plot([0, 1], [0, 1], color=INK_SECONDARY, linewidth=1.2, linestyle=(0, (5, 3)), zorder=1.5,
+                label="perfect calibration")
+        ax.text(0.03, 0.06, "perfect calibration", rotation=45, rotation_mode="anchor", fontsize=9,
+                color=INK_SECONDARY, transform_rotates_text=True)
+        for i, (res, label) in enumerate(zip(results, labels)):
+            color = SERIES_COLORS[i % len(SERIES_COLORS)]
             conf, acc, count = (np.array(v) for v in zip(*res["bins"])) if res["bins"] else ([], [], [])
             text = "ECE {:.4f}".format(res["ece"])
-            line, = ax.plot(conf, acc, label="{} ({})".format(label, text) if label else text)
+            ax.plot(conf, acc, color=color, label="{} ({})".format(label, text) if label else text)
             share = np.asarray(count, dtype=float) / max(sum(count), 1)
-            ax.scatter(conf, acc, s=10 + 300 * share, color=line.get_color(), alpha=0.7, zorder=3)
+            # Marker area follows the bin count; the surface ring keeps overlapping markers readable, and markers
+            # near confidence 1 are drawn whole rather than cut at the frame
+            ax.scatter(conf, acc, s=16 + 260 * share, color=color, edgecolors=SURFACE, linewidths=1.2,
+                       zorder=3, clip_on=False)
             if hist_ax is not None:
-                # Bins are (lower, upper], the mean confidence of a bin lies in it
-                width = 1 / res["n_bins"]
-                centers = (np.maximum(np.ceil(np.asarray(conf) / width) - 1, 0) + 0.5) * width
-                hist_ax.bar(centers, share, width=width, color=line.get_color(), alpha=0.4)
+                # Bins are (lower, upper], the mean confidence of a bin lies in it. Outlined steps, not
+                # overlapping translucent bars, so several results stay readable
+                n_bins = res["n_bins"]
+                index = np.clip(np.ceil(np.asarray(conf) * n_bins).astype(int) - 1, 0, n_bins - 1)
+                per_bin = np.zeros(n_bins)
+                np.add.at(per_bin, index, share)
+                hist_ax.stairs(per_bin, np.linspace(0, 1, n_bins + 1), color=color, linewidth=1.5,
+                               fill=False, baseline=0)
+                hist_ax.stairs(per_bin, np.linspace(0, 1, n_bins + 1), color=color, alpha=0.10, fill=True)
         ax.set_xlim(0, 1)
         ax.set_ylim(0, 1)
         ax.set_ylabel("Accuracy")
-        ax.set_title("Reliability diagram")
-        ax.legend(loc="upper left")
+        ax.set_title("Reliability diagram", pad=30)
+        # Above the plot: inside it, the legend would cover bins of underconfident models
+        handles, names = ax.get_legend_handles_labels()
+        series = [(h, n) for h, n in zip(handles, names) if n != "perfect calibration"]
+        if series:
+            ax.legend(*zip(*series), loc="lower left", bbox_to_anchor=(0, 1.0), ncol=2, borderaxespad=0.2,
+                      handlelength=1.5, columnspacing=1.2)
         if hist_ax is not None:
             hist_ax.set_xlabel("Confidence")
-            hist_ax.set_ylabel("Share")
+            hist_ax.set_ylabel("Predictions")
+            percent_axis(hist_ax.yaxis)
+            hist_ax.set_ylim(bottom=0)
+            hist_ax.grid(axis="x")
         else:
             ax.set_xlabel("Confidence")
     return ax

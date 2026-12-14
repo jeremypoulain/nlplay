@@ -48,6 +48,10 @@ First public release on PyPI.
   refreshes no longer leave a full copy of the dataset behind.
 - Calibration updates the checkpoint from the current run and replaces any previous calibration state.
 - Embedding Atlas notebook widgets only write a Parquet file when an output path is supplied.
+- Plots use one quieter, color-blind-safe style (only on the figures nlplay creates, never on axes passed in):
+  the LR finder labels its minimum and suggestion on the curve, the reliability diagram's histogram uses
+  outlined steps, and the dataset report's token-length histogram shows shares per partition, stops at the
+  99th percentile and gives each partition's median and 95th percentile.
 - Saving a plot (`LRFinder.plot`, `plot_reliability_diagram`) works on Matplotlib 3.8 and 3.9, which the
   package accepts, instead of raising a `TypeError`.
 - The license texts of the bundled third-party code (Apache-2.0, BSD-2-Clause and MIT projects listed in

@@ -21,7 +21,7 @@ import torch
 from tqdm.autonotebook import tqdm
 
 from nlplay.models.pytorch.utils import move_to_device
-from nlplay.utils.plotting import plot_axes
+from nlplay.utils.plotting import INK, INK_SECONDARY, SURFACE, plot_axes, reference_line
 
 logger = logging.getLogger(__name__)
 
@@ -382,26 +382,32 @@ class LRFinder(object):
         lrs = self.history["lr"][skip_start: len(self.history["lr"]) - skip_end]
         losses = self.history["loss"][skip_start: len(self.history["loss"]) - skip_end]
         with plot_axes(ax, show=show, output_path=output_path) as ax:
-            ax.plot(lrs, losses)
+            ax.plot(lrs, losses, label="loss")
+            if log_lr:
+                ax.set_xscale("log")
             if losses:
                 best = int(np.argmin(losses))
-                ax.scatter([lrs[best]], [losses[best]], color="black", zorder=3,
-                           label=f"min loss at lr = {lrs[best]:.3g}")
+                # The labels stay on the artists (get_legend_handles_labels) but are written next to the marks
+                ax.scatter([lrs[best]], [losses[best]], s=48, color=INK, edgecolors=SURFACE, linewidths=1.5,
+                           zorder=3, label=f"min loss at lr = {lrs[best]:.3g}")
+                ax.annotate(f"min loss {losses[best]:.3g}\nat lr {lrs[best]:.3g}", (lrs[best], losses[best]),
+                            xytext=(0, -10), textcoords="offset points", ha="center", va="top", fontsize=9)
                 # The divergence at the end of the test would squash the useful part of the curve: the y axis
                 # stops a little above the highest loss before the minimum
                 top = max(losses[: best + 1])
                 if max(losses) > top > losses[best]:
                     ax.set_ylim(top=top + 0.1 * (top - losses[best]))
-            if log_lr:
-                ax.set_xscale("log")
+                bottom, top = ax.get_ylim()
+                ax.set_ylim(bottom=bottom - 0.08 * (top - bottom))  # room for the minimum's label
             ax.set_xlabel("Learning rate")
             ax.set_ylabel("Loss")
             ax.set_title("Learning rate range test")
             show_lr = self.suggested_lr if show_lr is None else show_lr
             if show_lr is not None:
-                ax.axvline(x=show_lr, color="red", linestyle="--", label=f"{'suggested ' if show_lr == self.suggested_lr else ''}lr = {show_lr:.3g}")
-            if ax.get_legend_handles_labels()[0]:
-                ax.legend()
+                name = "suggested lr" if show_lr == self.suggested_lr else "lr"
+                reference_line(ax, x=show_lr, label=f"{'suggested ' if name == 'suggested lr' else ''}lr = {show_lr:.3g}")
+                ax.text(show_lr, 0.98, f" {name} {show_lr:.3g}", transform=ax.get_xaxis_transform(),
+                        ha="left", va="top", fontsize=9, color=INK_SECONDARY)
         return ax
 
 
