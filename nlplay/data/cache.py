@@ -9,6 +9,7 @@ import logging
 import os
 import shutil
 import tarfile
+import time
 import zipfile
 import zlib
 from enum import Enum
@@ -115,6 +116,41 @@ def _prepare_archive(info, archive, staging, force_dl, required_names=()):
     _download_cache_file(info, archive)
     _extract_archive(archive, staging)
     _require_cache_files(required, archive)
+
+
+# A concurrent refresh moves its generation into the folder before its pointer names it: generations modified
+# this recently are never removed, so one process's cleanup cannot delete another's publish in progress.
+_GENERATION_GRACE_SECONDS = 3600
+
+
+def _cleanup_stale_generations(folder, superseded):
+    """
+    Remove the generation folders of folder that no .current-* pointer references and that were not modified
+    within _GENERATION_GRACE_SECONDS, keeping superseded (the generation the latest publish replaced, which readers may still hold paths
+    into). Best effort: a failure to list or read the pointers, or to remove a folder (for
+    example a file still open on Windows), is logged and left for a later refresh.
+    """
+    folder = Path(folder)
+    try:
+        referenced = {
+            Path(pointer.read_text().strip()).name
+            for pointer in folder.glob(".current-*")
+            if pointer.is_file()
+        }
+        candidates = list(folder.glob(".generation-*"))
+    except (OSError, UnicodeDecodeError) as error:
+        logger.debug("Could not list dataset generations in %s: %s", folder, error)
+        return
+    keep = referenced | ({Path(superseded).name} if superseded else set())
+    for candidate in candidates:
+        if candidate.name in keep or not candidate.is_dir():
+            continue
+        try:
+            if time.time() - candidate.stat().st_mtime < _GENERATION_GRACE_SECONDS:
+                continue
+            shutil.rmtree(candidate)
+        except OSError as error:
+            logger.debug("Could not remove stale dataset generation %s: %s", candidate, error)
 
 
 class WV(Enum):
@@ -456,11 +492,17 @@ class DSManager(object):
             pointer.write_text(f"{generation}\n")
             # Readers hold paths into one generation even if another refresh publishes later.
             os.replace(staging, folder / generation)
+            current_pointer = folder / f".current-{info['cache_identity']}"
             try:
-                os.replace(pointer, folder / f".current-{info['cache_identity']}")
+                superseded = current_pointer.read_text().strip()
+            except FileNotFoundError:
+                superseded = None
+            try:
+                os.replace(pointer, current_pointer)
             except OSError:
                 shutil.rmtree(folder / generation)
                 raise
+            _cleanup_stale_generations(folder, superseded)
         if delete_archive and info["dl_src"] != "hf" and archive.suffix in _ARCHIVE_SUFFIXES:
             archive.unlink(missing_ok=True)
 
