@@ -50,19 +50,16 @@ trainer = PytorchModelTrainer(model, criterion, optimizer,
                               batch_size=batch_size, n_workers=num_workers, epochs=num_epochs)
 trainer.train_evaluate()
 
-# num_epochs = 5
-# batch_size = 128
-# ngram_range = (1, 2)
-# max_features = 20000
-# max_seq = 400
-# embedding_size = 50
-# dropout = 0.25
-# lr = 0.0025
-# num_workers = 1
-# 2020-04-12 22:12:06 ----------------------------------
-# 2020-04-12 22:12:06 ---          SUMMARY           ---
-# 2020-04-12 22:12:06 ----------------------------------
-# 2020-04-12 22:12:06 Total Training Time: 0m 7s
-# 2020-04-12 22:12:06 Test Set accuracy: 0.883560%
-# 2020-04-12 22:12:06 Total Time: 0m 8s
-# 2020-04-12 22:12:06 ----------------------------------
+# Reference result, 2026-12-15, GTX 1080, with the defaults above (best epoch chosen on a validation
+# split of the training data, test set scored once):
+# 2026-12-15 05:54:33 Number of model parameters : 6061502
+# 2026-12-15 05:54:33 Total Training Time: 0m 7s
+# 2026-12-15 05:54:33 Best Epoch: 1 - Val accuracy: 0.915600
+# 2026-12-15 05:54:34 Test metrics :
+# 2026-12-15 05:54:34    accuracy          : 0.888640
+# 2026-12-15 05:54:34    f1_macro          : 0.888630
+# 2026-12-15 05:54:34    roc_auc           : 0.955270
+# 2026-12-15 05:54:34    log_loss          : 0.271405
+# Previous reference (2020-04-12, recipe: num_epochs = 5, batch_size = 128, ngram_range = (1, 2), max_features =
+#   20000, max_seq = 400, embedding_size = 50, dropout = 0.25, lr = 0.0025, num_workers = 1): training time 0m 7s;
+#   test accuracy 0.8836 at the last epoch.

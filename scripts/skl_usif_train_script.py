@@ -97,10 +97,13 @@ if __name__ == "__main__":
     # Score with the test data
     y_preds = search.predict(E_test)
     print("Test accuracy : " + str(accuracy_score(y_test, y_preds)))
-    # 2026-09-25 08:54:23 400000 word vectors loaded - Time elapsed: 0m 11s
-    # 2026-09-25 08:54:41 uSIF embeddings (n=274, a=5.88e-02) - Time elapsed: 0m 17s
+    # Reference result, 2026-12-15, AMD Ryzen 7 9700X (CPU), with the defaults above:
+    # 2026-12-15 06:04:58 400001 word vectors loaded - Time elapsed: 0m 2s
+    # 2026-12-15 06:05:14 uSIF embeddings (n=274, a=5.71e-02) - Time elapsed: 0m 16s
     # Best Parameters:
-    # {'clf__C': 0.01}
-    # CV accuracy : 0.83944
-    # Training accuracy : 0.84592
-    # Test accuracy : 0.83672
+    # {'clf__alpha': 10.0}  (alpha = 1 / C on scikit-learn >= 1.10, so C = 0.1)
+    # CV accuracy : 0.83956
+    # Training accuracy : 0.84632
+    # Test accuracy : 0.83516
+    # Previous reference (2026-09-25, hardware not recorded, before empty reviews were filled with ""):
+    #   best C = 0.01, CV accuracy 0.83944, test accuracy 0.83672.

@@ -88,18 +88,16 @@ if __name__ == "__main__":
 # batch_size = 32
 # weight_decay = 0.01
 # warmup_ratio = 0.05
-# 2026-12-14 15:37:42 ------------------------------------------
-# 2026-12-14 15:37:42 ---              SUMMARY               ---
-# 2026-12-14 15:37:42 ------------------------------------------
-# 2026-12-14 15:37:42 Number of model parameters : 1538
-# 2026-12-14 15:37:42 Total Training Time: 58m 31s
-# 2026-12-14 15:37:42 Total Time: 58m 31s
-# 2026-12-14 15:37:42 Best Epoch: 5 - Val accuracy: 0.826800
-# 2026-12-14 15:37:42 ------------------------------------------
-# 2026-12-14 15:44:17 Test metrics :
-# 2026-12-14 15:44:17    accuracy          : 0.817880
-# 2026-12-14 15:44:17    f1_macro          : 0.817864
-# 2026-12-14 15:44:17    roc_auc           : 0.899649
-# 2026-12-14 15:44:17    log_loss          : 0.408559
 # Defaults: --model jhu-clsp/ettin-encoder-150m --pooling mean --epochs 5 --max-len 512 --seed 0, encoder frozen
-# Measured on a GTX 1080
+# Reference result, 2026-12-15, GTX 1080, with the defaults above (best epoch chosen on a validation
+# split of the training data, test set scored once):
+# 2026-12-15 07:03:45 Number of model parameters : 1538
+# 2026-12-15 07:03:45 Total Training Time: 58m 10s
+# 2026-12-15 07:03:45 Best Epoch: 5 - Val accuracy: 0.828000
+# 2026-12-15 07:10:09 Test metrics :
+# 2026-12-15 07:10:09    accuracy          : 0.818040
+# 2026-12-15 07:10:09    f1_macro          : 0.818029
+# 2026-12-15 07:10:09    roc_auc           : 0.899723
+# 2026-12-15 07:10:09    log_loss          : 0.408915
+# Previous reference (2026-12-14, same recipe): training time 58m 31s; best epoch 5, val accuracy 0.8268,
+#   test accuracy 0.81788.
