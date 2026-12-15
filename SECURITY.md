@@ -16,7 +16,7 @@ to the reporter unless you prefer to stay anonymous.
 
 ## Scope
 
-In scope: the `nlplay` package, its SRU / SRU++ C++ and CUDA sources, the dataset and word-vector download
+In scope: the `nlplay-ml` package (imported as `nlplay`), its SRU / SRU++ C++ and CUDA sources, the dataset and word-vector download
 code, and the release workflows of this repository.
 
 Out of scope: vulnerabilities in dependencies (report them upstream; nlplay's CI audits its dependencies

@@ -55,13 +55,14 @@ after the paper. Their licenses are listed in [NOTICE](../NOTICE).
 ## Optimizers
 -  **AdaBelief** : [AdaBelief Optimizer: Adapting Stepsizes by the Belief in Observed Gradients - 2020](https://arxiv.org/pdf/2010.07468.pdf) - Source : [juntang-zhuang](https://github.com/juntang-zhuang/Adabelief-Optimizer)
 -  **AdaBound**  : [Adaptive Gradient Methods with Dynamic Bound of Learning Rate - 2019](https://arxiv.org/pdf/1902.09843) - Source : [Luolc](https://github.com/Luolc/AdaBound)
--  **DiffGrad**  : [diffGrad: An Optimization Method for Convolutional Neural Networks - 2019](https://arxiv.org/pdf/1909.11015) - Source : [Less Wright](https://github.com/lessw2020/Best-Deep-Learning-Optimizers/tree/master/diffgrad)
+-  **DiffGrad**  : [diffGrad: An Optimization Method for Convolutional Neural Networks - 2019](https://arxiv.org/pdf/1909.11015) - Written from the paper; its version 1 and 2 coefficients follow [Less Wright](https://github.com/lessw2020/Best-Deep-Learning-Optimizers/tree/master/diffgrad)
 -  **Lookahead** : [Lookahead Optimizer: k steps forward, 1 step back - 2019](https://arxiv.org/pdf/1907.08610) - Source : [lonePatient](https://github.com/lonePatient/lookahead_pytorch)
 -  **Prodigy**   : [Prodigy: An Expeditiously Adaptive Parameter-Free Learner - 2024](https://arxiv.org/abs/2306.06101) - Source : [konstmish](https://github.com/konstmish/prodigy)
 -  **QHAdam**    : [Quasi-hyperbolic momentum and Adam for deep learning - 2019](https://arxiv.org/pdf/1810.06801.pdf) - Source : [FacebookResearch](https://github.com/facebookresearch/qhoptim)
 -  **RAdam**     : [On the Variance of the Adaptive Learning Rate and Beyond - 2020](https://arxiv.org/pdf/1908.03265) - Source : [LiyuanLucasLiu](https://github.com/LiyuanLucasLiu/RAdam)
 -  **Ranger**    : [An Adaptive Remote Stochastic Gradient Method for Training Neural Networks - 2019](https://arxiv.org/pdf/1905.01422) - Source : [Less Wright](https://github.com/lessw2020/Ranger-Deep-Learning-Optimizer)
 -  **Schedule-Free AdamW / SGD** : [The Road Less Scheduled - 2024](https://arxiv.org/abs/2405.15682) - Source : [facebookresearch](https://github.com/facebookresearch/schedule_free)
+
 ## Activation functions
 -  **Mish**           : [Mish: A Self Regularized Non-Monotonic Neural Activation Function - 2019](https://arxiv.org/pdf/1908.08681) - Source : [Diganta Misra](https://github.com/digantamisra98/Mish)
 -  **Swish/SiLU**     : [Searching for Activation Functions - 2017](https://arxiv.org/abs/1710.05941) - Source : native PyTorch `F.silu`
@@ -70,6 +71,7 @@ after the paper. Their licenses are listed in [NOTICE](../NOTICE).
 -  **FTSwishPlus**    : [Flatten-T Swish: a thresholded ReLU-Swish-like activation function for deep learning - 2018](https://arxiv.org/abs/1812.06247) - Source : [Less Wright](https://github.com/lessw2020/FTSwishPlus)
 -  **LiSHT/LightRelu**: [LiSHT: Non-Parametric Linearly Scaled Hyperbolic Tangent Activation Function for Neural Networks - 2019](https://arxiv.org/abs/1901.05894) - Source : [Less Wright](https://github.com/lessw2020/LightRelu)
 -  **Threshold Relu** : [An improved activation function for deep learning - Threshold Relu, or TRelu - 2019](https://github.com/lessw2020/TRelu) - Source : [Less Wright](https://github.com/lessw2020/TRelu)
+
 ## Losses
 -  **ModifiedHuberLoss**  : PyTorch equivalent of the scikit-learn SGDClassifier `modified_huber` loss, binary & multiclass (One-vs-Rest), with `predict_proba`
 -  **FocalLoss**          : [Focal Loss for Dense Object Detection - 2017](https://arxiv.org/pdf/1708.02002) - Source : [mbsariyildiz](https://github.com/mbsariyildiz/focal-loss.pytorch)

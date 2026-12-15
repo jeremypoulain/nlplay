@@ -2,8 +2,8 @@
 
 The SRU CUDA implementation is compiled on first use with PyTorch's C++/CUDA extension loader. GPU execution therefore
 requires more than a CUDA-enabled PyTorch wheel: the matching CUDA toolkit, including `nvcc` and the development
-headers, must also be installed. PyTorch's extension loader also requires `ninja` in the Python environment (it is
-listed in `requirements.txt`):
+headers, must also be installed. PyTorch's extension loader also requires `ninja` in the Python environment (the
+`sru` extra, `pip install "nlplay-ml[sru]"`, and `requirements.txt` both install it):
 
 ```bash
 python -m pip install ninja
