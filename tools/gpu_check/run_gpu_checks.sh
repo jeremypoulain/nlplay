@@ -8,6 +8,7 @@
 #   bash run_gpu_checks.sh --ref v0.1.1 --release 0.1.1 # library from PyPI, tests and scripts of the tag
 #   bash run_gpu_checks.sh --ref <commit> --quick       # tests and the mixed-precision comparison only
 #   bash run_gpu_checks.sh --ref v0.1.1 --extras        # also the checks of section 'Extras' in the README
+#   bash run_gpu_checks.sh --repo ~/nlplay.bundle --ref <branch>  # unpushed work, sent as a git bundle
 # Options: --torch-index cu130 (PyTorch wheel index; cu130 is what a plain pip install gives on Turing and
 #          newer, it needs a CUDA 13 devel image for the kernel build; cu128 with a CUDA 12.8 image), --torch 2.14.0,
 #          --python 3.12, --report-dir DIR.
@@ -30,6 +31,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 while [ $# -gt 0 ]; do
     case "$1" in
         --ref) REF="$2"; shift 2 ;;
+        --repo) REPO_URL="$2"; shift 2 ;;
         --release) RELEASE="$2"; shift 2 ;;
         --torch-index) TORCH_INDEX="$2"; shift 2 ;;
         --torch) TORCH_VERSION="$2"; shift 2 ;;

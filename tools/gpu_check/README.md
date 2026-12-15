@@ -142,6 +142,15 @@ tmux new -s check
 bash run_gpu_checks.sh --ref <ref> --extras  # --quick for a short run, without --extras for the core checks
 ```
 
+To test work that is not pushed, send it as a git bundle instead of letting the script clone GitHub, with the
+release tag the extras need, and copy the script from your checkout:
+
+```bash
+git bundle create nlplay.bundle <branch> v0.1.0
+scp -P <port> nlplay.bundle tools/gpu_check/run_gpu_checks.sh tools/gpu_check/model_probe.py root@<ip>:~/
+# then on the machine: bash run_gpu_checks.sh --repo ~/nlplay.bundle --ref <branch> --extras
+```
+
 Every 30 minutes, copy the report folder home, so a host failure does not lose it:
 `rsync -a -e "ssh -p <port>" root@<ip>:'~/nlplay-gpu-report-*' ./gpu-report-partial/`.
 
