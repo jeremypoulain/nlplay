@@ -102,17 +102,15 @@ trainer.train_evaluate(seed=seed)
 # weight_decay = 0.01
 # warmup_ratio = 0.05
 # seed = 0
-# 2026-09-25 21:14:04 ------------------------------------------
-# 2026-09-25 21:14:04 ---              SUMMARY               ---
-# 2026-09-25 21:14:04 ------------------------------------------
-# 2026-09-25 21:14:04 Number of model parameters : 2165122
-# 2026-09-25 21:14:04 Total Training Time: 2m 25s
-# 2026-09-25 21:14:04 Total Time: 2m 25s
-# 2026-09-25 21:14:04 Best Epoch: 7 - Val accuracy: 0.916400
-# 2026-09-25 21:14:04 ------------------------------------------
-# 2026-09-25 21:14:09 Test metrics :
-# 2026-09-25 21:14:09    accuracy          : 0.899760
-# 2026-09-25 21:14:09    f1_macro          : 0.899745
-# 2026-09-25 21:14:09    roc_auc           : 0.965206
-# 2026-09-25 21:14:09    log_loss          : 0.253671
+# Reference result, 2026-12-15, GTX 1080, with the defaults above (the model is now built after set_seed):
+# 2026-12-15 06:03:20 Number of model parameters : 2165122
+# 2026-12-15 06:03:20 Total Training Time: 1m 54s
+# 2026-12-15 06:03:20 Best Epoch: 5 - Val accuracy: 0.913200
+# 2026-12-15 06:03:25 Test metrics :
+# 2026-12-15 06:03:25    accuracy          : 0.892880
+# 2026-12-15 06:03:25    f1_macro          : 0.892735
+# 2026-12-15 06:03:25    roc_auc           : 0.963580
+# 2026-12-15 06:03:25    log_loss          : 0.256041
+# Previous reference (2026-09-25, same recipe, model built before seeding): training time 2m 25s; best epoch 7,
+#   val accuracy 0.9164, test accuracy 0.8998.
 # Test accuracy over seeds 0, 1, 2 in benchmark_script.py: 0.9013 +- 0.0002, GTX 1080

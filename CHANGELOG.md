@@ -33,6 +33,17 @@ All notable changes to nlplay are documented here, following
   checkpoints are deleted, as by default).
 - Loading word vectors in memory for a read-only source allocates only the rows the parser keeps, so
   blank lines in the file no longer inflate the allocation behind the returned vectors.
+- The SRU CPU kernel is built with MSVC flags (`/O2 /openmp`, no OpenMP ldflag) on Windows instead of GCC-only
+  flags that failed the build, and `NLPLAY_SRU_NATIVE` is skipped there with a debug log because
+  `-march=native` has no MSVC equivalent.
+- `DSGenerator.from_csv` no longer reseeds the caller's global NumPy RNG: its seed only controls the
+  validation split (through `train_test_split(random_state=...)`), as in the other dataset generators, so
+  fitted vectors and partitions for a given seed are unchanged.
+- `FastTextClassifier.save_model` size-checks the staged native file whenever no expected size can be derived
+  in memory (a model loaded already quantized, or words that are not UTF-8) against the layout stored in that
+  file, in the plain save and in the quantize pass alike (fastText 0.9.2 exposes no quantized input matrix to
+  Python), so a truncated save is refused instead of replacing a good model; asking to quantize a model that
+  is already quantized keeps its staged quantized file instead of crashing in fastText.
 
 ### CI
 

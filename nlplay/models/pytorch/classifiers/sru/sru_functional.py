@@ -1,4 +1,5 @@
 import os
+import sys
 import copy
 import logging
 import warnings
@@ -19,14 +20,29 @@ def _lazy_load_cpu_kernel():
     # NLPLAY_SRU_NATIVE=1 compiles for the host CPU (-march=native), about 2x faster, but the cached binary then only
     # runs on CPUs supporting the same instructions, so it gets its own extension name.
     native = os.environ.get("NLPLAY_SRU_NATIVE", "").lower() in ("1", "true", "yes")
+    if sys.platform == "win32":
+        # MSVC does not understand the GCC flags below; /openmp is a compiler flag only, the runtime
+        # is linked by cpp_extension itself, so there is no OpenMP ldflag to pass.
+        extra_cflags = ['/O2', '/openmp']
+        extra_ldflags = []
+        if native:
+            logger.debug(
+                "NLPLAY_SRU_NATIVE is set but -march=native has no MSVC equivalent: building the SRU CPU "
+                "kernel on Windows without host-specific optimisation"
+            )
+            # The build is the plain one, flags and extension name alike, so it reuses its cache entry.
+            native = False
+    else:
+        extra_cflags = ['-O3', '-fopenmp'] + (['-march=native'] if native else [])
+        extra_ldflags = ['-fopenmp']
     try:
         from torch.utils.cpp_extension import load
         cpu_source = os.path.join(os.path.dirname(__file__), "sru_cpu_impl.cpp")
         SRU_CPU_kernel = load(
             name="sru_cpu_impl_native" if native else "sru_cpu_impl",
             sources=[cpu_source],
-            extra_cflags=['-O3', '-fopenmp'] + (['-march=native'] if native else []),
-            extra_ldflags=['-fopenmp'],
+            extra_cflags=extra_cflags,
+            extra_ldflags=extra_ldflags,
             verbose=False
         )
     except Exception:

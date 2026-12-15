@@ -42,3 +42,8 @@ ruff check nlplay tests scripts
 
 Keep a pull request to one topic, describe what changed and why, and list how you tested it (CPU suite, GPU
 tests, training scripts).
+The [pull request template](.github/pull_request_template.md) lists these checks.
+
+## Code of conduct
+
+Everyone taking part in this project follows the [code of conduct](CODE_OF_CONDUCT.md).
