@@ -34,9 +34,9 @@ represents the project in public.
 Report unacceptable behavior privately through [GitHub's abuse report form](https://github.com/contact/report-abuse),
 or from the **...** menu of the issue, pull request or comment concerned, with **Report content**. GitHub reviews
 reports confidentially and can act on any account. The maintainer,
-[@jeremypoulain](https://github.com/jeremypoulain), moderates the repository and handles what is reported in it. The maintainer may remove, edit or
-reject comments, commits, code, issues and other contributions that break this code, and may warn, temporarily
-ban or permanently ban a contributor, following the
+[@jeremypoulain](https://github.com/jeremypoulain), moderates the repository: they may remove, edit or reject
+comments, commits, code, issues and other contributions that break this code, and may warn, temporarily ban or
+permanently ban a contributor, following the
 [enforcement guidelines](https://www.contributor-covenant.org/version/2/1/code_of_conduct/#enforcement-guidelines)
 of the Contributor Covenant.
 
