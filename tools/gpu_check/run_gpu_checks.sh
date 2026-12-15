@@ -321,6 +321,10 @@ export PATH="$VENV/bin:$HOME/.local/bin:$PATH"
 if [ -d /lib/x86_64-linux-gnu ]; then
     export LD_LIBRARY_PATH="/lib/x86_64-linux-gnu${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 fi
+# CUDA images usually put nvcc on the PATH; some only install it under /usr/local/cuda
+if ! command -v nvcc >/dev/null && [ -x /usr/local/cuda/bin/nvcc ]; then
+    export PATH="$PATH:/usr/local/cuda/bin"
+fi
 if [ -z "${CUDA_HOME:-}" ] && command -v nvcc >/dev/null; then
     CUDA_HOME="$(dirname "$(dirname "$(command -v nvcc)")")"
     export CUDA_HOME
