@@ -46,6 +46,8 @@ downloads. `scripts/` holds runnable training examples on IMDB, `tests/` the pyt
 - The validation set comes from the training data (`val_size`) or a provided validation file, never from the test
   set. Vectorizers, tokenizers and label encoders are fitted on the training part only.
 - Vocabulary ids must be deterministic: never number tokens by iterating a `set` or by hash order.
+- A change to how preprocessing cache keys are computed keeps the key of every existing, unchanged configuration,
+  so users' caches stay valid; `test_ordinary_cleaner_cache_keys_are_unchanged` in `tests/test_cache.py` guards this.
 - Datasets are pinned in `nlplay/config/cache_config.yml` (Hugging Face commit `revision`, optional `sha256`); a new
   dataset entry gets a pinned revision.
 - User-visible behavior changes go in `CHANGELOG.md` under the unreleased version.
