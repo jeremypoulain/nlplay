@@ -1342,10 +1342,11 @@ class CacheManager(object):
                 if not path.is_file():
                     continue
                 rel = path.relative_to(self.cache_dir)
+                # Entry names use "/" on every OS, like the patterns clear() takes
                 if detailed:
-                    entry = str(rel)
+                    entry = rel.as_posix()
                 elif rel.parts[0] == PREPROCESSED_FOLDER and len(rel.parts) > 2:
-                    entry = str(Path(*rel.parts[:2]))
+                    entry = "/".join(rel.parts[:2])
                 else:
                     entry = rel.parts[0]
                 rows.append((entry, path.stat().st_size))
