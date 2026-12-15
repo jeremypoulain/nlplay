@@ -197,14 +197,15 @@ check_import_source() {
 # Mixed precision on real data: the same models with float32, auto (bf16 on Ampere and newer) and fp16.
 # Accuracy should match float32 within about a point, with a speed-up from the Tensor Cores.
 amp_run() {
-    local mode="$1"
-    local before
-    before=$(ls -1d "$HOME"/nlplay_benchmarks/* 2>/dev/null | sort | tail -n 1)
+    local mode="$1" out results
+    out="$REPORT_DIR/amp_$mode.out"
     (cd "$SRC" && "$VENV/bin/python" scripts/benchmark_script.py --models QRNN MinGRU SRU SRU++ \
-        --tokenizers word-20k --seeds 0 --epochs 2 --mixed-precision "$mode") || return $?
-    local after
-    after=$(ls -1d "$HOME"/nlplay_benchmarks/* | sort | tail -n 1)
-    [ "$after" != "$before" ] && cp "$after/results.csv" "$REPORT_DIR/amp_$mode.csv"
+        --tokenizers word-20k --seeds 0 --epochs 2 --mixed-precision "$mode") 2>&1 | tee "$out"
+    [ "${PIPESTATUS[0]}" -eq 0 ] || return 1
+    # The script prints its own results folder; other folders (ettin, optuna) sit next to it
+    results=$(sed -n 's/.*Results in //p' "$out" | tail -n 1)
+    [ -f "$results/results.csv" ] || { echo "no results.csv in '$results'"; return 1; }
+    cp "$results/results.csv" "$REPORT_DIR/amp_$mode.csv"
     tail -n 20 "$REPORT_DIR/amp_$mode.csv"
 }
 
