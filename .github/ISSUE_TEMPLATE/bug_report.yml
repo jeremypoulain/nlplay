@@ -1,0 +1,47 @@
+name: Bug report
+description: Something in nlplay does not work as documented.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting. For a security vulnerability, do not open an issue: follow the
+        [security policy](https://github.com/jeremypoulain/nlplay/security/policy).
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened
+      description: What you did, what you expected, and what happened instead.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: Code to reproduce
+      description: A minimal script, ideally on a small or synthetic dataset.
+      render: python
+    validations:
+      required: true
+  - type: textarea
+    id: traceback
+    attributes:
+      label: Error message and traceback
+      render: text
+  - type: input
+    id: nlplay-version
+    attributes:
+      label: nlplay version
+      description: "`python -c \"import nlplay; print(nlplay.__version__)\"`"
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment
+      description: |
+        Operating system, Python version, PyTorch version and CUDA build (`python -c "import torch; print(torch.__version__)"`),
+        GPU model if the problem involves the GPU or the SRU kernels, and how nlplay was installed (extras).
+      placeholder: |
+        Ubuntu 24.04, Python 3.12, torch 2.14.0+cu126, GTX 1080, pip install "nlplay-ml[sru]"
+    validations:
+      required: true
