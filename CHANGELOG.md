@@ -9,6 +9,30 @@ All notable changes to nlplay are documented here, following
 
 - `CacheManager.size()` names nested entries with `/` on every OS (`preprocessed/IMDB`), as on Linux, instead
   of the Windows separator.
+- Preprocessed-csv cache keys identify more of a cleaner's configuration, without moving the key of an
+  unchanged ordinary configuration (those keep their 0.1.0 keys): a module-level function's closure,
+  defaults and attributes, a `functools.partial`'s target and arguments, dataclass fields (including
+  `repr=False` ones) and other object state (`__dict__`/`__slots__`), a `defaultdict`'s `default_factory`,
+  and exact `datetime`/`decimal`, compiled-pattern and `pathlib.Path` values are all part of the key,
+  with set fields keeping their generated-repr order. Anything bound to a class defined inside a factory
+  (a class value, an instance, a bound method or built-in), a captured descriptor, a function or module
+  not reachable from its module, an unidentifiable code constant and nesting past a depth limit are
+  instead rebuilt afresh on every call. Keys move only where the 0.1.0 key was unstable or did not
+  identify the configuration: a dataclass field holding a set or frozenset of strings (its iteration
+  followed the per-process hash order), a primitive-subclass instance (keyed by plain value alone),
+  a callable inherited by a subclass (keyed by the base name alone), and a cleaner decorated with
+  `functools.wraps`, whose `__wrapped__` target is now part of the key (rebuilt once). Still not
+  tracked: edits to the source of a helper module, run-time changes to its globals or class
+  attributes, and run-time changes to a captured module-level function's defaults (pass
+  `force_rebuild=True` after such a change).
+- Removing a stale preprocessed copy now also requires its recorded `text_col`, `header`, `sep` and
+  `encoding` to match the new call, so copies made with different reading arguments are kept; a copy
+  whose metadata does not record them is never removed.
+- The PyTorch tuning objective records each trial's `checkpoint_path` user attribute when
+  `keep_checkpoints=True` and the checkpoint file exists, failed trials included (nothing is recorded when
+  checkpoints are deleted, as by default).
+- Loading word vectors in memory for a read-only source allocates only the rows the parser keeps, so
+  blank lines in the file no longer inflate the allocation behind the returned vectors.
 - The SRU CPU kernel is built with MSVC flags (`/O2 /openmp`, no OpenMP ldflag) on Windows instead of GCC-only
   flags that failed the build, and `NLPLAY_SRU_NATIVE` is skipped there with a debug log because
   `-march=native` has no MSVC equivalent.

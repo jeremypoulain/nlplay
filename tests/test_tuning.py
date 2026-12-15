@@ -64,8 +64,9 @@ def test_search_without_pruning_returns_validation_scores(tmp_path, sampler, sam
     assert [t.state for t in study.trials] == [optuna.trial.TrialState.COMPLETE] * 3
     assert all(0.0 <= t.value <= 1.0 for t in study.trials)
     assert all(t.user_attrs["epochs_run"] >= 1 and t.user_attrs["best_epoch"] >= 1 for t in study.trials)
-    # Checkpoints are deleted after each trial by default
+    # Checkpoints are deleted after each trial by default, and no path to them is recorded
     assert not os.listdir(tmp_path / "trials")
+    assert all("checkpoint_path" not in t.user_attrs for t in study.trials)
 
 
 def test_trials_keep_separate_checkpoints(tmp_path):
@@ -75,6 +76,40 @@ def test_trials_keep_separate_checkpoints(tmp_path):
     assert len(names) == 2
     assert names[0].endswith("_trial0.pt") or names[1].endswith("_trial0.pt")
     assert {name.rsplit("_", 1)[1] for name in names} == {"trial0.pt", "trial1.pt"}
+    # Each trial records the path of its own kept checkpoint
+    paths = [t.user_attrs["checkpoint_path"] for t in study.trials]
+    assert len(set(paths)) == 2 and all(os.path.isfile(path) for path in paths)
+    assert {os.path.basename(path) for path in paths} == set(names)
+    assert paths[0].endswith("_trial0.pt") and paths[1].endswith("_trial1.pt")
+
+
+def test_checkpoint_path_recorded_only_when_a_checkpoint_file_exists(tmp_path, monkeypatch):
+    written = []
+
+    def failing_train(self, **kwargs):
+        written.append(self.checkpoint_path)
+        os.makedirs(os.path.dirname(self.checkpoint_path), exist_ok=True)
+        with open(self.checkpoint_path, "w", encoding="utf8") as checkpoint:
+            checkpoint.write("checkpoint")
+        raise RuntimeError("training failed")
+
+    monkeypatch.setattr(tuning.PytorchModelTrainer, "train_evaluate", failing_train)
+    study = tuning.create_study(pruner="none")
+    study.optimize(_objective(tmp_path, keep_checkpoints=True), n_trials=1, catch=(RuntimeError,))
+    # The kept checkpoint of a failed trial is recorded, not left orphaned in the folder.
+    assert study.trials[0].state == optuna.trial.TrialState.FAIL
+    assert study.trials[0].user_attrs["checkpoint_path"] == written[0]
+    assert os.path.isfile(written[0])
+
+    def empty_train(self, **kwargs):
+        self.stopped_by_callback = False
+        return None
+
+    monkeypatch.setattr(tuning.PytorchModelTrainer, "train_evaluate", empty_train)
+    study = tuning.create_study(pruner="none")
+    study.optimize(_objective(tmp_path, keep_checkpoints=True), n_trials=1)
+    # No checkpoint was saved, so no path to a missing file is recorded.
+    assert "checkpoint_path" not in study.trials[0].user_attrs
 
 
 def test_studies_sharing_one_objective_do_not_share_trial_checkpoints(tmp_path):

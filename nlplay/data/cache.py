@@ -1,3 +1,7 @@
+import collections
+import dataclasses
+import datetime
+import decimal
 import errno
 import functools
 import glob
@@ -12,12 +16,14 @@ import numbers
 import os
 import re
 import shutil
+import sys
 import tarfile
 import time
+import types
 import zipfile
 import zlib
 from enum import Enum
-from pathlib import Path
+from pathlib import Path, PosixPath, PurePath, PurePosixPath, PureWindowsPath, WindowsPath
 from tempfile import TemporaryDirectory
 from uuid import uuid4
 
@@ -722,29 +728,534 @@ def _file_signature(path):
 _ADDRESS_RE = re.compile(r"0x[0-9a-fA-F]+")
 _EMPTY_CONFIG_HASH = hashlib.sha1(b"").hexdigest()
 
+# Exact instances of these scalar types render as their (address-free, exact) repr, as in
+# 0.1.0, wherever they appear (a code constant, a closure value, a dataclass field): their
+# repr shows the whole value, so distinct values stay distinct and equal ones keep their key.
+# The pathlib types are listed by identity (their concrete class depends on the OS, and
+# their __module__ moved to pathlib._local in 3.13).
+_REPR_EXACT_TYPES = frozenset(
+    {
+        datetime.date,
+        datetime.datetime,
+        datetime.time,
+        datetime.timedelta,
+        decimal.Decimal,
+        re.Pattern,
+        Path,
+        PosixPath,
+        PurePath,
+        PurePosixPath,
+        PureWindowsPath,
+        WindowsPath,
+    }
+)
 
-def _stable_config_repr(value, _seen=None, _depth=0):
+# The interpreter's own singleton types (method_descriptor and friends): exposed through
+# the types module, under different names than their __qualname__, and absent from the
+# builtins namespace under that qualname. Identity against this set is what trusts them.
+_INTERPRETER_TYPES = frozenset(obj for obj in vars(types).values() if isinstance(obj, type))
+
+
+def _callable_bound_extras(func, qualname):
+    """
+    Closure/default configuration of a function or bound method to render after its name (and code,
+    for a nested one), or None when a closure cell is empty. A plain module-level function keeps
+    its former rendering: its defaults are part of its (already hashed) module source and it has
+    no closure, so appending them would only change the cache key of existing partials and
+    captured references to it. A function with a closure is a factory product however it is
+    named, so its defaults are included then too.
+    """
+    extras = []
+    closure = getattr(func, "__closure__", None)
+    if closure:
+        try:
+            extras.append(("closure", tuple(cell.cell_contents for cell in closure)))
+        except Exception:
+            return None
+    if "<" in qualname or closure:
+        defaults = getattr(func, "__defaults__", None)
+        if defaults:
+            extras.append(("defaults", defaults))
+        kwdefaults = getattr(func, "__kwdefaults__", None)
+        if kwdefaults:
+            extras.append(("kwdefaults", kwdefaults))
+    # Attributes set on the function itself (clean.prefix = "a:") are configuration too; a plain
+    # function has an empty __dict__, so this changes no existing rendering.
+    state = getattr(func, "__dict__", None)
+    if isinstance(state, dict) and state:
+        extras.append(("dict", state))
+    return extras
+
+
+def _callable_extras_text(base, extras, value, _seen, _depth):
+    """
+    Render ``base`` plus recursively rendered ``extras`` (label, value) pairs, or None when an
+    extra cannot be identified, the value is already being rendered higher up (a cycle) or the
+    nesting is too deep. With no extras the former rendering is returned unchanged.
+    """
+    if not extras:
+        return base
+    if _depth > 8:
+        return None
+    seen = set(_seen or ())
+    if id(value) in seen:
+        return None
+    seen.add(id(value))
+    parts = []
+    try:
+        for label, extra in extras:
+            # Extras are synthetic wrappers (closure=, args=, self=, ...), not a dataclass
+            # field, so they keep the shared spelling: _repr_spelling of an enclosing field
+            # must not leak in here and move keys that were already computed this way. A
+            # dataclass among the extras re-establishes its own field spelling regardless.
+            text = _stable_config_repr(extra, seen, _depth + 1)
+            if text is None:
+                return None
+            parts.append(f"{label}={text}")
+    except Exception:
+        return None
+    return base + " " + " ".join(parts)
+
+
+def _type_is_python_defined(cls):
+    """
+    Whether every class in ``cls``'s MRO (except ``object``) is defined in Python code, judged by
+    what its class dict shows: a Python class defines ``__slots__`` or at least one Python
+    function. A native type (``torch.Tensor``'s C base, ``_io.StringIO``) may expose an empty
+    ``__dict__`` while keeping its real state inside, so ``__dict__``/``__slots__`` state can
+    only be trusted as the complete configuration of a Python-defined type.
+    """
+    try:
+        for owner in cls.__mro__:
+            if owner is object:
+                continue
+            owner_dict = owner.__dict__
+            if "__slots__" in owner_dict:
+                continue
+            for member in owner_dict.values():
+                if inspect.isfunction(member):
+                    break
+                if isinstance(member, (classmethod, staticmethod)) and inspect.isfunction(member.__func__):
+                    break
+                if isinstance(member, property) and any(
+                    inspect.isfunction(func)
+                    for func in (member.fget, member.fset, member.fdel)
+                    if func is not None
+                ):
+                    break
+            else:
+                return False
+        return True
+    except Exception:
+        return False
+
+
+def _class_is_factory_defined(cls):
+    """
+    Whether a class's qualified name alone may not identify it: it was defined inside a
+    function (``<locals>`` in the qualname), or it is not reachable from its module under
+    that qualname, as for a class built by ``type(...)`` or ``namedtuple(...)`` inside a
+    factory, whose methods and class attributes its name does not show. A class reachable
+    from its module under its qualname is identified by that name, as before.
+    """
+    qualname = getattr(cls, "__qualname__", "")
+    if "<" in qualname:
+        return True
+    try:
+        target = sys.modules.get(getattr(cls, "__module__", None))
+        if target is None:
+            return True
+        for part in qualname.split("."):
+            target = vars(target)[part]
+    except Exception:
+        # Interpreter-internal types (method_descriptor and friends) are singletons whose
+        # names are absent from the builtins namespace, so the lookup above misses them;
+        # their qualified name still identifies the one type object. Only those known
+        # type objects are trusted: a class built by type() merely claiming
+        # __module__ == "builtins" is not reachable and stays factory-defined.
+        return not any(cls is interpreter_type for interpreter_type in _INTERPRETER_TYPES)
+    return target is not cls
+
+
+def _name_identifies_receiver(func, cls):
+    """
+    Whether ``func``'s qualified name, as ``_func_signature`` spells it (its ``__module__``,
+    falling back to the callable's type module), already names the class it is bound to:
+    ``float.fromhex`` does (``builtins.float.fromhex``), so a directly passed
+    ``float.fromhex`` keeps its 0.1.0 key with no receiver part, while a subclass's
+    inherited built-in (``MyDict.fromkeys`` in a user module, spelled
+    ``builtins.MyDict.fromkeys``) and a subclass's inherited Python classmethod (bound to
+    the subclass, but spelled with the base class's qualname, whose ``cls`` attributes and
+    ``cls.helper()`` lookups are the subclass's) do not and keep an explicit receiver part.
+    """
+    qualname = getattr(func, "__qualname__", "") or ""
+    owner = qualname.rsplit(".", 1)[0] if "." in qualname else ""
+    if owner != getattr(cls, "__qualname__", ""):
+        return False
+    module = getattr(func, "__module__", None) or type(func).__module__
+    return module == getattr(cls, "__module__", None)
+
+
+def _function_is_reachable(func):
+    """
+    Whether a plain (non-``<locals>``) function or bound method is the very object its
+    module holds under its qualified name (or a decorator wrapper around it), or a nested
+    one uses its loaded module's namespace (or an empty one) as its globals. A function
+    built by ``exec``/``eval`` in an ad-hoc namespace,
+    or one whose ``__qualname__`` was reassigned after creation, is not identified by the
+    name it claims: two such functions of different behaviour would otherwise share the
+    module-level rendering (and, for a module function, the whole-module source hash).
+    """
+    raw = getattr(func, "__func__", func)
+    module_name = getattr(raw, "__module__", None)
+    module = sys.modules.get(module_name) if module_name else None
+    qualname = getattr(raw, "__qualname__", "") or ""
+    if "<" in qualname:
+        # The caller's code fingerprint identifies nested code; what remains is its
+        # globals, which must be its own module's namespace, or an empty namespace
+        # (a types.FunctionType built on {} can only fall back to the builtins, so
+        # its code is its whole behaviour), not a made-up dict carrying values.
+        globals_dict = getattr(raw, "__globals__", None)
+        if globals_dict is None:
+            return False
+        if module is not None and globals_dict is vars(module):
+            return True
+        return isinstance(globals_dict, dict) and set(globals_dict) <= {"__builtins__"}
+    if module is None:
+        return False
+    try:
+        target = module
+        for part in qualname.split("."):
+            target = vars(target)[part]
+    except Exception:
+        return False
+    if target is raw or getattr(target, "__func__", None) is raw or getattr(target, "func", None) is raw:
+        return True
+    if isinstance(target, property):
+        return raw in (target.fget, target.fset, target.fdel)
+    # The object stored under this name is a decorator's wrapper around raw (the
+    # original function of a decorated module-level cleaner): reachable through it,
+    # by its __wrapped__ chain or by a closure cell holding raw.
+    wrapped = getattr(target, "__wrapped__", None)
+    seen = set()
+    while wrapped is not None and id(wrapped) not in seen:
+        if wrapped is raw:
+            return True
+        seen.add(id(wrapped))
+        wrapped = getattr(wrapped, "__wrapped__", None)
+    for cell in getattr(target, "__closure__", None) or ():
+        try:
+            if cell.cell_contents is raw:
+                return True
+        except ValueError:
+            continue
+    return False
+
+
+def _dataclass_config_repr(value, _seen, _depth):
+    """
+    Render a dataclass instance from all its fields, including fields declared ``repr=False``
+    (whose generated repr hides them), in field order. Extra instance state beyond the fields
+    is rendered too, so the rendering matches the generated repr when every field is shown
+    and no extra state is set. A factory-defined dataclass is unidentifiable (None): its
+    methods and class attributes may close over the factory instead of reading its fields,
+    and identifying that behaviour piecemeal is not attempted.
+    """
+    try:
+        if _class_is_factory_defined(type(value)):
+            return None
+        if not _type_is_python_defined(type(value)):
+            return None
+        parts = []
+        covered = set()
+        for field in dataclasses.fields(value):
+            covered.add(field.name)
+            # Field values keep the spelling of the generated repr (singleton-tuple comma, plain
+            # set spelling, empty set/frozenset) that the 0.1.0 key used, or existing caches miss.
+            text = _stable_config_repr(
+                getattr(value, field.name), set(_seen), _depth + 1, _repr_spelling=True
+            )
+            if text is None:
+                return None
+            parts.append(f"{field.name}={text}")
+        state = getattr(value, "__dict__", None)
+        if isinstance(state, dict):
+            for key, item in state.items():
+                if key in covered:
+                    continue
+                # Extra state is not in the generated repr, so it keeps the shared spelling.
+                text = _stable_config_repr(item, set(_seen), _depth + 1)
+                if text is None:
+                    return None
+                parts.append(f"extra {key!r}={text}")
+        for slot_name, slot_value in _slot_values(value).items():
+            attr = slot_name.rsplit(".", 1)[-1]
+            if attr in covered or any(attr.endswith(name) for name in covered if name.startswith("__")):
+                continue
+            text = _stable_config_repr(slot_value, set(_seen), _depth + 1)
+            if text is None:
+                return None
+            parts.append(f"extra {slot_name}={text}")
+        # A module-level dataclass is identified by its class, as before: its methods are
+        # fixed by that class definition, so its fields are its configuration here.
+        return f"{type(value).__qualname__}({', '.join(parts)})"
+    except Exception:
+        return None
+
+
+def _object_config_repr(value, _seen, _depth):
+    """
+    Render an object from the state it explicitly stores (``__dict__`` and/or ``__slots__``), or
+    None when it stores none that way: an unknown object's repr may hide its configuration
+    (a custom ``__repr__``, a field declared ``repr=False`` at a higher level, state kept
+    elsewhere), so it is never trusted as identification. An object of a factory-defined
+    class is likewise unidentifiable (None): its methods may close over the factory and
+    read class attributes instead of instance state, which its stored state does not show.
+    """
+    try:
+        state = getattr(value, "__dict__", None)
+        if not isinstance(state, dict):
+            state = None
+        slot_values = _slot_values(value)
+        has_slots = False
+        for owner in type(value).__mro__:
+            slots = owner.__dict__.get("__slots__") or ()
+            if isinstance(slots, str):
+                slots = (slots,)
+            if any(slot not in ("__dict__", "__weakref__") for slot in slots):
+                has_slots = True
+                break
+    except Exception:
+        return None
+    if state is None and not slot_values and not has_slots:
+        return None
+    if _class_is_factory_defined(type(value)):
+        return None
+    if type(value) is not types.SimpleNamespace and not _type_is_python_defined(type(value)):
+        # A native type may carry its real state inside an empty __dict__ (a tensor's data, a
+        # StringIO's buffer): its __dict__/__slots__ are not its complete configuration.
+        return None
+    parts = []
+    try:
+        # The dict=/slots= wrappers are synthetic, not a dataclass field, so the state they
+        # hold keeps the shared spelling (see _callable_extras_text).
+        if state is not None:
+            text = _stable_config_repr(state, set(_seen), _depth + 1)
+            if text is None:
+                return None
+            parts.append(f"dict={text}")
+        if slot_values:
+            text = _stable_config_repr(slot_values, set(_seen), _depth + 1)
+            if text is None:
+                return None
+            parts.append(f"slots={text}")
+    except Exception:
+        return None
+    if not parts:
+        parts.append("slots={}")
+    return f"{type(value).__module__}.{type(value).__qualname__}({', '.join(parts)})"
+
+
+def _stable_config_repr(value, _seen=None, _depth=0, _repr_spelling=False):
     """
     Repr of a cleaner configuration value that is stable across calls and processes, or None when
-    the value cannot be identified that way (a default object repr holding a memory address, a
-    cycle, or nesting too deep). Functions, classes and modules are identified by qualified name;
+    the value cannot be identified that way (a cycle, nesting too deep, an empty closure cell, or
+    a value whose configuration cannot be read from it explicitly). Functions, classes and modules
+    are identified by qualified name, a nested function or lambda by its code as well, and a
+    function, bound method or partial by the closure, defaults and bound object it carries too;
     containers are rebuilt in a canonical order so that e.g. a set's iteration order cannot
-    masquerade as a different configuration.
+    masquerade as a different configuration. Plain built-ins render exactly as their repr, as
+    before; dataclasses render all their fields and other objects the state in their
+    ``__dict__``/``__slots__``, and any other object type is not identified by its repr at all,
+    however harmless that repr looks -- except exact ``datetime``/``decimal``/``re.Pattern``/
+    ``pathlib`` scalars, whose repr is the whole value. A factory-defined class (see
+    ``_class_is_factory_defined``) is
+    never identified here: a class value, an instance of one, a bound method or built-in
+    bound to one, and a ``staticmethod``/``classmethod``/``property`` descriptor are all
+    None, so a cleaner using one is rebuilt afresh instead of risking a shared key.
+    ``_repr_spelling`` is set only for dataclass field values, whose containers keep the
+    spelling (and, for sets, the iteration order) of the generated dataclass repr (the
+    0.1.0 key); every other context keeps the shared container spelling, and the spelling
+    does not cross into subclass containers (a namedtuple field excepted: it keeps its
+    generated-repr spelling) or into the synthetic wrappers of callables and objects.
     """
-    if value is None or isinstance(value, (bool, int, float, str, bytes)):
+    if isinstance(value, Enum):
+        # Before the primitive branch below, whose repr an IntEnum/StrEnum member would
+        # otherwise take. A plain enum member's repr (class, member, value) is its former
+        # rendering; a factory-defined enum, one carrying extra member attributes, or one
+        # defining custom methods may clean through behaviour that repr hides, so it has none.
+        if _class_is_factory_defined(type(value)):
+            return None
+        member_dict = getattr(value, "__dict__", None)
+        if isinstance(member_dict, dict) and set(member_dict) - {"_name_", "_sort_order_", "_value_", "__objclass__"}:
+            return None
+        for owner in type(value).__mro__:
+            if owner is Enum:
+                break
+            if getattr(owner, "__module__", None) == "builtins":
+                # A builtin mixin (str, bytes) is not custom enum behaviour: str.maketrans
+                # is a staticmethod there, and counting it would reject every StrEnum.
+                continue
+            if any(
+                (inspect.isfunction(member) or isinstance(member, (classmethod, staticmethod, property)))
+                and not attr_name.startswith("_")
+                for attr_name, member in owner.__dict__.items()
+            ):
+                return None
+        try:
+            text = repr(value)
+        except Exception:
+            return None
+        return None if _ADDRESS_RE.search(text) else text
+    if value is None or isinstance(value, (bool, int, float, complex, str, bytes)):
+        if value is not None and type(value) not in (bool, int, float, complex, str, bytes):
+            # A subclass instance renders with its class, as a container subclass does:
+            # its plain value alone would share a key with plain values and with other
+            # subclasses whose methods (an overridden upper()) clean differently. It
+            # carries no extra state of its own and its class is reachable: a
+            # factory-made subclass may clean through class attributes its name does
+            # not identify, so it is unidentifiable instead.
+            try:
+                if _class_is_factory_defined(type(value)):
+                    return None
+                if getattr(value, "__dict__", None) or _slot_values(value):
+                    return None
+                # The base type's repr, not value's: a subclass may override __repr__
+                # (numpy.str_ does), which would double-wrap or destabilize the value.
+                base_type = next(
+                    t for t in (bool, int, float, complex, str, bytes) if isinstance(value, t)
+                )
+                return f"{type(value).__module__}.{type(value).__qualname__}({base_type.__repr__(value)})"
+            except Exception:
+                return None
         return repr(value)
+    if value is Ellipsis or value is NotImplemented:
+        return repr(value)
+    if type(value) in _REPR_EXACT_TYPES:
+        # Exact pathlib instances render by repr too, instead of through their
+        # version-specific internal slots.
+        try:
+            text = repr(value)
+        except Exception:
+            return None
+        if isinstance(value, re.Pattern) and (
+            type(value.pattern) not in (str, bytes) or repr(value.pattern) not in text
+        ):
+            # The repr of a long pattern is cut at 200 characters: two patterns differing
+            # past the cut would share a key, so such a pattern is not identified; nor is one
+            # compiled from a str or bytes subclass, whose repr may hide its value.
+            return None
+        return None if _ADDRESS_RE.search(text) else text
     if inspect.ismodule(value):
-        return f"<module {value.__name__}>"
-    if inspect.isfunction(value) and "<" in value.__qualname__:
-        # A lambda or nested function: its name is not unique (two factory calls can capture different
-        # lambdas of the same name), so its code identifies it too
-        return f"<function {value.__module__}.{value.__qualname__} {_code_fingerprint(value.__code__)}>"
+        # A module built by hand (types.ModuleType(...)) is not the loaded module of its
+        # name: another object of the same name may carry different attributes.
+        module_name = getattr(value, "__name__", None)
+        return f"<module {module_name}>" if sys.modules.get(module_name) is value else None
     if inspect.isfunction(value) or inspect.ismethod(value):
-        return f"<function {value.__module__}.{value.__qualname__}>"
+        if not _function_is_reachable(value):
+            return None
+        qualname = value.__qualname__
+        if "<" in qualname:
+            # A lambda or nested function: its name is not unique (two factory calls can capture
+            # different lambdas of the same name), so its code identifies it too
+            code = getattr(value, "__code__", None)
+            fingerprint = _code_fingerprint(code, _depth) if code is not None else ""
+            if fingerprint is None:
+                return None
+            base = f"<function {value.__module__}.{qualname} {fingerprint}>" if fingerprint else \
+                f"<function {value.__module__}.{qualname}>"
+        else:
+            base = f"<function {value.__module__}.{qualname}>"
+        extras = _callable_bound_extras(value, qualname)
+        if extras is None:
+            return None
+        if inspect.ismethod(value):
+            self_obj = getattr(value, "__self__", None)
+            if self_obj is not None and not inspect.ismodule(self_obj):
+                if inspect.isclass(self_obj):
+                    # The defining class receiver is named by the method qualname, as
+                    # before. A factory-defined one is not identified at all: two calls
+                    # of one factory make classes of the same name whose class attributes
+                    # and assigned methods may differ (a staticmethod assigned here cleans
+                    # differently from a classmethod), so the bound method is uncacheable.
+                    # A subclass receiver of an inherited classmethod is not named by the
+                    # base qualname either (cls is the subclass), so it is rendered.
+                    if _class_is_factory_defined(self_obj):
+                        return None
+                    if not _name_identifies_receiver(value, self_obj):
+                        extras = [("self", self_obj), *extras]
+                else:
+                    if _class_is_factory_defined(type(self_obj)):
+                        return None
+                    extras = [("self", self_obj), *extras]
+        return _callable_extras_text(base, extras, value, _seen, _depth)
+    if inspect.isbuiltin(value):
+        self_obj = getattr(value, "__self__", None)
+        if inspect.ismodule(self_obj):
+            # A plain built-in function (len): its repr holds no address and names it, as before
+            try:
+                text = repr(value)
+            except Exception:
+                return None
+            return None if _ADDRESS_RE.search(text) else text
+        qualname = getattr(value, "__qualname__", None) or getattr(value, "__name__", "")
+        if self_obj is not None and inspect.isclass(self_obj):
+            if _class_is_factory_defined(self_obj):
+                # Bound to a factory-made class (Lookup.fromkeys): its name is
+                # shared by every call of the factory, whose class attributes and
+                # assigned methods may differ, so it is uncacheable rather than rendered.
+                return None
+            # An ordinary class receiver is named by the rendering below: the module
+            # falls back to the receiver class's own module (a directly passed
+            # float.fromhex keeps its 0.1.0 name, builtins.float.fromhex), and the
+            # qualname is the receiver-qualified name. Only a receiver the name does
+            # not identify (an inherited built-in bound to a subclass, whose spelled
+            # module is builtins rather than the subclass's) is rendered explicitly.
+            module = getattr(value, "__module__", None) or self_obj.__module__
+            extras = []
+            if not _name_identifies_receiver(value, self_obj):
+                extras.append(("self", self_obj))
+            return _callable_extras_text(f"<function {module}.{qualname}>", extras, value, _seen, _depth)
+        module = getattr(value, "__module__", None) or (type(self_obj).__module__ if self_obj is not None else None)
+        extras = []
+        if self_obj is not None and not inspect.ismodule(self_obj):
+            if _class_is_factory_defined(type(self_obj)):
+                return None
+            extras.append(("self", self_obj))
+        return _callable_extras_text(f"<function {module}.{qualname}>", extras, value, _seen, _depth)
+    if inspect.isroutine(value):
+        # A remaining routine is a descriptor (str.upper, object.__init__): a singleton named by
+        # its class, whose repr holds no address
+        try:
+            text = repr(value)
+        except Exception:
+            return None
+        return None if _ADDRESS_RE.search(text) else text
+    if isinstance(value, functools.partial):
+        if type(value) is not functools.partial:
+            # A subclass may override __call__ or carry state: the target and arguments alone
+            # do not identify how it cleans.
+            return None
+        extras = [("func", value.func), ("args", value.args), ("keywords", value.keywords or {})]
+        state = getattr(value, "__dict__", None)
+        if isinstance(state, dict) and state:
+            extras.append(("dict", state))
+        return _callable_extras_text("functools.partial", extras, value, _seen, _depth)
+    if isinstance(value, (staticmethod, classmethod, property)):
+        # A descriptor object captured by itself (Lookup.__dict__["render"], say): on a
+        # factory class its binding kind and wrapped function are part of its behaviour
+        # and are not identified here, so it is uncacheable like the class itself.
+        return None
     if inspect.isclass(value):
+        if _class_is_factory_defined(value):
+            # Two factory calls create distinct classes of one shared name whose methods
+            # close over different factory variables and whose class attributes differ;
+            # that behaviour is not rendered piecemeal, the class is uncacheable.
+            return None
         return f"<class {value.__module__}.{value.__qualname__}>"
     if inspect.iscode(value):
-        return "<code {} {}>".format(value.co_name, _code_fingerprint(value))
+        fingerprint = _code_fingerprint(value, _depth)
+        return None if fingerprint is None else "<code {} {}>".format(value.co_name, fingerprint)
     if _depth > 8:
         return None
     if _seen is None:
@@ -757,54 +1268,148 @@ def _stable_config_repr(value, _seen=None, _depth=0):
             # A subclass renders with its type; one carrying instance state beyond its items is
             # not identified by them.
             exact = type(value) in (dict, list, tuple, set, frozenset)
-            if not exact and getattr(value, "__dict__", None):
+            if not exact and (
+                getattr(value, "__dict__", None)
+                or _slot_values(value)
+                or _class_is_factory_defined(type(value))
+            ):
+                # State beyond the items, or a factory-made subclass whose methods may
+                # close over the factory: the items alone do not identify it.
                 return None
             prefix = "" if exact else f"{type(value).__module__}.{type(value).__qualname__}"
+            # Only an exact container propagates the repr spelling to its items: a subclass
+            # container renders with its type prefix, never as its plain repr, so its items
+            # keep the shared spelling they had before. A namedtuple in a dataclass field
+            # is the exception below, where its generated repr spelling is the 0.1.0 key.
+            child_repr_spelling = _repr_spelling and exact
         if isinstance(value, dict):
             items = []
             # Insertion order is part of the configuration: a cleaner may apply its items in order.
             for key in value:
-                key_text = _stable_config_repr(key, set(_seen), _depth + 1)
-                value_text = _stable_config_repr(value[key], set(_seen), _depth + 1)
+                key_text = _stable_config_repr(key, set(_seen), _depth + 1, _repr_spelling=child_repr_spelling)
+                value_text = _stable_config_repr(
+                    value[key], set(_seen), _depth + 1, _repr_spelling=child_repr_spelling
+                )
                 if key_text is None or value_text is None:
                     return None
                 items.append(f"{key_text}: {value_text}")
+            if isinstance(value, collections.defaultdict):
+                # The factory is part of the configuration: defaultdict(list) and
+                # defaultdict(set) with the same items must not share a key
+                factory_text = _stable_config_repr(
+                    value.default_factory, set(_seen), _depth + 1, _repr_spelling=child_repr_spelling
+                )
+                if factory_text is None:
+                    return None
+                return prefix + f"(default_factory={factory_text})" + "{" + ", ".join(items) + "}"
             return prefix + "{" + ", ".join(items) + "}"
         if isinstance(value, (list, tuple)):
-            items = [_stable_config_repr(item, set(_seen), _depth + 1) for item in value]
+            # A namedtuple held in a dataclass field keeps the spelling of its generated
+            # repr (Point(x=1)), which is what the 0.1.0 dataclass repr key used, and its
+            # items keep that spelling too. Outside a field it renders by its type prefix,
+            # as the 0.1.0 container rendering did. Extra state was rejected just above.
+            named_fields = None
+            item_spelling = child_repr_spelling
+            if _repr_spelling and isinstance(value, tuple):
+                fields = getattr(type(value), "_fields", None)
+                if (
+                    isinstance(fields, tuple)
+                    and len(fields) == len(value)
+                    and all(isinstance(field, str) for field in fields)
+                ):
+                    named_fields = fields
+                    item_spelling = True
+            items = [
+                _stable_config_repr(item, set(_seen), _depth + 1, _repr_spelling=item_spelling)
+                for item in value
+            ]
             if any(item is None for item in items):
                 return None
+            if named_fields is not None:
+                rendered = ", ".join(f"{field}={text}" for field, text in zip(named_fields, items))
+                return f"{type(value).__name__}({rendered})"
             opening, closing = ("[", "]") if isinstance(value, list) else ("(", ")")
-            return prefix + opening + ", ".join(items) + closing
+            singleton = "," if _repr_spelling and type(value) is tuple and len(items) == 1 else ""
+            return prefix + opening + ", ".join(items) + singleton + closing
         if isinstance(value, (set, frozenset)):
+            if _repr_spelling and type(value) in (set, frozenset):
+                # The generated repr spells a plain set {...} and an empty set()/frozenset(),
+                # in the set's own iteration order: that order is part of the 0.1.0 keyed
+                # configuration (a cleaner may use next(iter(ids))), so it is kept here
+                # rather than sorted. Outside a dataclass field sets keep the sorted,
+                # tagged spelling they had in 0.1.0.
+                items = []
+                for item in value:
+                    text = _stable_config_repr(item, set(_seen), _depth + 1, _repr_spelling=True)
+                    if text is None:
+                        return None
+                    items.append(text)
+                if not items:
+                    return type(value).__name__ + "()"
+                if isinstance(value, set):
+                    return "{" + ", ".join(items) + "}"
+                return "frozenset({" + ", ".join(items) + "})"
             items = sorted(
-                text for text in (_stable_config_repr(item, set(_seen), _depth + 1) for item in value)
+                text
+                for text in (
+                    _stable_config_repr(item, set(_seen), _depth + 1, _repr_spelling=child_repr_spelling)
+                    for item in value
+                )
                 if text is not None
             )
             if len(items) != len(value):
                 return None
             # Tagged, so that set(), frozenset() and {} differ
             return (prefix or type(value).__name__) + "({" + ", ".join(items) + "})"
-        text = repr(value)
+        if dataclasses.is_dataclass(value):
+            return _dataclass_config_repr(value, _seen, _depth)
+        return _object_config_repr(value, _seen, _depth)
+    except Exception:
+        return None
     finally:
         _seen.discard(id(value))
-    return None if _ADDRESS_RE.search(text) else text
 
 
-def _const_text(value):
+def _const_text(value, _depth=0):
+    # _depth is the nesting budget shared with _stable_config_repr: each nested code object,
+    # tuple or frozenset constant spends one level, and past the budget the constant (hence
+    # the code fingerprint) is unidentifiable and reported as None instead of growing wider
+    # at every level through re-escaping. Leaf values keep their own depth rule in
+    # _stable_config_repr, so primitives inside a code object at the budget limit still render.
     if inspect.iscode(value):
-        return "<code {} {}>".format(value.co_name, _code_fingerprint(value))
+        fingerprint = _code_fingerprint(value, _depth)
+        return None if fingerprint is None else "<code {} {}>".format(value.co_name, fingerprint)
     if isinstance(value, tuple):
-        return "(" + ", ".join(_const_text(item) for item in value) + ")"
+        if _depth > 8:
+            return None
+        items = [_const_text(item, _depth + 1) for item in value]
+        return None if any(item is None for item in items) else "(" + ", ".join(items) + ")"
     if isinstance(value, frozenset):
-        return "frozenset({" + ", ".join(sorted(_const_text(item) for item in value)) + "})"
-    return _stable_config_repr(value) or "<unidentifiable const>"
+        if _depth > 8:
+            return None
+        items = [_const_text(item, _depth + 1) for item in value]
+        return None if any(item is None for item in items) else "frozenset({" + ", ".join(sorted(items)) + "})"
+    # A leaf that cannot be identified (an opaque object constant) is None, never a shared
+    # placeholder: two code objects differing only in such a constant must not share a
+    # fingerprint. Exact date/Decimal constants render by their repr, as they did in 0.1.0.
+    return _stable_config_repr(value, _depth=_depth)
 
 
-def _code_fingerprint(code):
+def _code_fingerprint(code, _depth=0):
     # co_consts may hold nested code objects whose repr contains a memory address, so constants
-    # are rendered recursively instead of repr'd directly.
-    return repr((code.co_code, tuple(_const_text(const) for const in code.co_consts), code.co_names, code.co_varnames))
+    # are rendered recursively instead of repr'd directly. None when they cannot be rendered
+    # (e.g. nested tuple constants deeper than the recursion limit, or nesting past the
+    # budget above), so the caller treats the code as unidentifiable instead of crashing or
+    # collapsing distinct constants together.
+    if _depth > 8:
+        return None
+    try:
+        consts = tuple(_const_text(const, _depth + 1) for const in code.co_consts)
+        if any(const is None for const in consts):
+            return None
+        return repr((code.co_code, consts, code.co_names, code.co_varnames))
+    except Exception:
+        return None
 
 
 def _callable_config_parts(func):
@@ -820,12 +1425,24 @@ def _callable_config_parts(func):
 
     def add(label, value):
         nonlocal identifiable
-        text = _stable_config_repr(value)
+        try:
+            text = _stable_config_repr(value)
+        except Exception:
+            text = None
         if text is None:
             identifiable = False
         else:
             parts.append(f"{label}={text}")
 
+    if inspect.isfunction(func) or inspect.ismethod(func):
+        # A function its module cannot be reached under its claimed name (exec/eval
+        # product, reassigned __qualname__) is not identified by that name or by the
+        # whole-module source _func_signature hashes for it.
+        try:
+            if not _function_is_reachable(func):
+                identifiable = False
+        except Exception:
+            identifiable = False
     defaults = getattr(func, "__defaults__", None)
     if defaults:
         add("defaults", defaults)
@@ -843,21 +1460,53 @@ def _callable_config_parts(func):
         else:
             add("closure", tuple(cells))
     if isinstance(func, functools.partial):
+        if type(func) is not functools.partial:
+            # A subclass may override __call__: its target and arguments alone do not
+            # identify how it cleans. An exact partial's rendering is unchanged.
+            identifiable = False
         add("partial_func", func.func)
         add("partial_args", func.args)
         add("partial_keywords", func.keywords or {})
+    if inspect.isfunction(func) or inspect.ismethod(func) or isinstance(func, functools.partial):
+        # Attributes set on the function/partial itself; a plain one has an empty __dict__.
+        try:
+            func_state = vars(func)
+        except Exception:
+            func_state = {}
+        if isinstance(func_state, dict) and func_state:
+            add("func_state", func_state)
     self_obj = getattr(func, "__self__", None)
-    if self_obj is not None and not inspect.ismodule(self_obj) and not inspect.isclass(self_obj):
+    if self_obj is not None and inspect.isclass(self_obj) and (
+        _class_is_factory_defined(self_obj) or not _name_identifies_receiver(func, self_obj)
+    ):
+        # A class receiver the callable's name alone does not identify: a factory-defined
+        # class (rendered as None, so add() marks this callable unidentifiable), a
+        # built-in bound to a subclass class whose name _func_signature spells with the
+        # wrong module, or a Python classmethod inherited by a subclass (bound to the
+        # subclass, spelled with the base qualname). An ordinary receiver its name does
+        # identify -- float.fromhex, dict.fromkeys, the defining class's own classmethod
+        # -- adds nothing, keeping the 0.1.0 key of a directly passed callable.
+        add("self", self_obj)
+    elif self_obj is not None and not inspect.ismodule(self_obj) and not inspect.isclass(self_obj):
         add("self_type", type(self_obj))
         state = getattr(self_obj, "__dict__", None)
         if isinstance(state, dict):
             add("self_state", state)
-        self_slots = _slot_values(self_obj)
+        try:
+            self_slots = _slot_values(self_obj)
+        except Exception:
+            identifiable = False
+            self_slots = {}
         if self_slots:
             add("self_slots", self_slots)
         if not isinstance(state, dict) and not self_slots:
             # A native owner (dict.get, str.format): its value is its configuration, and one whose
             # repr cannot identify it makes the cleaner unidentifiable.
+            add("self_value", self_obj)
+        elif type(self_obj) is not types.SimpleNamespace and not _type_is_python_defined(type(self_obj)):
+            # Its __dict__/__slots__ do not account for a native owner's internal state
+            # (a StringIO's buffer behind its empty __dict__): identify it by its value,
+            # which such an owner cannot be, making the cleaner unidentifiable.
             add("self_value", self_obj)
     if not (
         inspect.isfunction(func) or inspect.ismethod(func) or inspect.isbuiltin(func)
@@ -869,9 +1518,20 @@ def _callable_config_parts(func):
             add("state", vars(func))
         except TypeError:
             pass
-        slot_values = _slot_values(func)
+        try:
+            slot_values = _slot_values(func)
+        except Exception:
+            identifiable = False
+            slot_values = {}
         if slot_values:
             add("slots", slot_values)
+        if type(func) not in (types.MethodDescriptorType, types.WrapperDescriptorType) \
+                and not _type_is_python_defined(type(func)):
+            # A native callable instance (operator.itemgetter, an lru_cache wrapper) keeps
+            # its configuration inside, where neither __dict__/__slots__ nor the type name
+            # can see it. The exact descriptor types (str.upper) are singletons already
+            # named by the signature.
+            identifiable = False
     return parts, identifiable
 
 
@@ -937,11 +1597,19 @@ def _func_signature(func):
     except (OSError, TypeError):
         code = getattr(source_target, "__code__", None)
         source = _code_fingerprint(code) if code is not None else qualname
+        if source is None:
+            return name, None, None
     if "<locals>" in qualname:
         code = getattr(source_target, "__code__", None)
         if code is not None:
-            source += "\ncode:" + _code_fingerprint(code)
-    config_parts, identifiable = _callable_config_parts(func)
+            fingerprint = _code_fingerprint(code)
+            if fingerprint is None:
+                return name, None, None
+            source += "\ncode:" + fingerprint
+    try:
+        config_parts, identifiable = _callable_config_parts(func)
+    except Exception:
+        return name, None, None
     if not identifiable:
         return name, None, None
     config_hash = hashlib.sha1("\n".join(config_parts).encode("utf8")).hexdigest()
@@ -1043,9 +1711,15 @@ def preprocess_csv(
         # The metadata is written last, it marks the csv file as complete
         _atomic_write(meta_file, lambda path: Path(path).write_text(json.dumps(meta, indent=2), encoding="utf8"))
         # Only now that the replacement csv and its metadata are committed is the stale copy of
-        # this very source, function and configuration dropped: a failed rebuild above keeps the
-        # last successful file (and every other configuration's file) in place. Best effort, so
-        # that an unreadable stale metadata file cannot fail a preprocessing that succeeded.
+        # this very source, function, configuration and reading arguments dropped: a failed
+        # rebuild above keeps the last successful file (and every other configuration's file) in
+        # place. Best effort, so that an unreadable stale metadata file cannot fail a
+        # preprocessing that succeeded. The arguments are part of the cache key, so a copy made
+        # with other arguments is another call's output, not a stale copy of this one; a metadata
+        # file that does not record them (written before they were stored) can never show its
+        # copy was made with the same arguments and is kept.
+        # JSON round-trip so a tuple of columns compares equal to the list loaded from metadata
+        current_args = {key: json.loads(json.dumps(meta[key])) for key in ("text_col", "header", "sep", "encoding")}
         for old_meta_file in glob.glob(os.path.join(cache_dir, glob.escape(stem) + ".*.csv.json")):
             if os.path.abspath(old_meta_file) == os.path.abspath(meta_file):
                 continue
@@ -1055,11 +1729,15 @@ def preprocess_csv(
             except (OSError, UnicodeDecodeError, ValueError) as error:
                 logger.debug("Keeping unreadable preprocessed metadata %s: %s", old_meta_file, error)
                 continue
+            if not isinstance(old_meta, dict):
+                continue
+            old_source = old_meta.get("source")
+            old_source_path = old_source.get("path") if isinstance(old_source, dict) else None
             if (
-                isinstance(old_meta, dict)
-                and old_meta.get("source", {}).get("path") == meta["source"]["path"]
+                old_source_path == meta["source"]["path"]
                 and old_meta.get("func") == func_name
                 and old_meta.get("func_config", _EMPTY_CONFIG_HASH) == config_hash
+                and all(key in old_meta and old_meta[key] == value for key, value in current_args.items())
             ):
                 for path in (old_meta_file[: -len(".json")], old_meta_file):
                     try:
@@ -1186,17 +1864,29 @@ def _load_word_vectors_in_memory(vec_file, source, chunk_size=50000, expected_di
     parsed in chunks of chunk_size into one preallocated float32 array, so memory stays close to the result.
     """
     has_header, dim = _vector_file_layout(vec_file, expected_dim)
-    n_rows = -1 if has_header else 0
-    with open(vec_file, "rb") as f:
-        for _ in f:
-            n_rows += 1
+    # Count only the rows the parser below keeps: after the optional header, the lines whose
+    # token (everything before the trailing dim fields) is non-empty. Blank and wordless lines
+    # are skipped there, so counting every line would allocate far more than the result needs
+    # for a file with many blank lines, and the returned slice would keep it all alive.
+    counted = enumerate(_read_vec_lines(vec_file), start=1)
+    if has_header:
+        next(counted, None)
+    n_rows = sum(1 for _, line in counted if line.rsplit(" ", dim)[0])
 
-    vectors = np.empty((max(n_rows, 0), dim), dtype=np.float32)
+    vectors = np.empty((n_rows, dim), dtype=np.float32)
     words, total, total_sq = [], 0.0, 0.0
 
     def flush(chunk_words, tails):
         nonlocal total, total_sq
         values = np.array(" ".join(tails).split(" "), dtype=np.float32).reshape(-1, dim)
+        if len(words) + len(values) > n_rows:
+            # The file gained valid rows between the counting and parsing passes (for
+            # example a blank line became a vector): fail clearly instead of writing
+            # past the allocation (which NumPy silently drops for one-row chunks) or
+            # returning words without their vectors.
+            raise ValueError(
+                "{} changed while reading: counted {} valid rows but parsed more".format(vec_file, n_rows)
+            )
         vectors[len(words) : len(words) + len(values)] = values
         words.extend(chunk_words)
         values = values.astype(np.float64)
@@ -1205,7 +1895,7 @@ def _load_word_vectors_in_memory(vec_file, source, chunk_size=50000, expected_di
 
     lines = enumerate(_read_vec_lines(vec_file), start=1)
     if has_header:
-        next(lines)
+        next(lines, None)
     chunk_words, tails = [], []
     for line_no, line in lines:
         # Split from the right: some Glove tokens contain spaces
@@ -1235,8 +1925,11 @@ def _load_word_vectors_in_memory(vec_file, source, chunk_size=50000, expected_di
         "mean": mean,
         "std": float(np.sqrt(max(total_sq / n_values - mean ** 2, 0.0))),
     }
-    # Blank lines are counted in n_rows but hold no vector
-    return words, vectors[: len(words)], meta
+    if len(words) != n_rows:
+        # Only if the file changed between the counting pass and the parsing one: copy the
+        # kept rows out so no uninitialized or over-allocated rows are returned with them
+        vectors = vectors[: len(words)].copy()
+    return words, vectors, meta
 
 
 def _read_vec_lines(vec_file):
@@ -1268,6 +1961,12 @@ def _convert_word_vectors(vec_file, npy_file, vocab_file, meta_file, source, chu
     def flush(chunk_words, tails):
         nonlocal total, total_sq
         values = np.fromstring(" ".join(tails), dtype=np.float32, sep=" ").reshape(-1, dim)
+        if len(words) + len(values) > vectors.shape[0]:
+            # Same guard as the in-memory loader: the file gained rows between the
+            # physical-line counting pass and this parsing pass.
+            raise ValueError(
+                "{} changed while reading: counted {} rows but parsed more".format(vec_file, vectors.shape[0])
+            )
         vectors[len(words) : len(words) + len(values)] = values
         words.extend(chunk_words)
         values = values.astype(np.float64)
@@ -1301,6 +2000,8 @@ def _convert_word_vectors(vec_file, npy_file, vocab_file, meta_file, source, chu
             del vectors
             os.replace(tmp_npy, npy_file)
     finally:
+        # Release the mapping before removing its file: Windows refuses to delete a mapped file
+        vectors = None
         if os.path.exists(tmp_npy):
             os.remove(tmp_npy)
 
