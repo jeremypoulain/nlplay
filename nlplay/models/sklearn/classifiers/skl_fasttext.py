@@ -138,8 +138,11 @@ def _staged_native_expected_size(path):
     the dictionary entries and prune pairs, then the input and output matrices (dense or quantized,
     with the norm quantizer of a qnorm model). A model loaded already quantized exposes neither its
     input rows nor its qnorm flag to Python, but the staged file carries both in its matrix headers,
-    so its completeness can be checked without the in-memory matrices. Raises OSError when the file
-    ends inside the layout or a header value is inconsistent with it.
+    so its completeness can be checked without the in-memory matrices. The byte before the output
+    matrix is fastText's qout flag: the output is stored quantized only when that flag and the
+    input quantized flag are both set, so a dense input keeps the dense output layout even with
+    qout set. Raises OSError when the file ends inside the layout or a header value is inconsistent
+    with it.
     """
     path = Path(path)
     actual = path.stat().st_size
@@ -162,20 +165,25 @@ def _staged_native_expected_size(path):
         if prune > 0:
             offset += 8 * prune
 
-        def matrix(offset):
+        def matrix_flag(offset):
             if offset >= actual:
                 raise refuse("it ended before a matrix")
-            quantized = data[offset]
+            flag = data[offset]
+            if flag not in (0, 1):
+                raise refuse("a matrix header is inconsistent with the 0.9.2 layout")
+            return flag
+
+        def matrix(offset, quantized):
+            if offset >= actual:
+                raise refuse("it ended before a matrix")
             offset += 1
-            if quantized == 0:
+            if not quantized:
                 if offset + 16 > actual:
                     raise refuse("it ended inside a matrix header")
                 rows, cols = struct.unpack_from("<qq", data, offset)
                 if rows < 0 or cols < 0:
                     raise refuse("a matrix header is inconsistent with the 0.9.2 layout")
                 return offset + 16 + rows * cols * 4
-            if quantized != 1:
-                raise refuse("a matrix header is inconsistent with the 0.9.2 layout")
             if offset + 21 > actual:
                 raise refuse("it ended inside a matrix header")
             qnorm = data[offset]
@@ -207,8 +215,10 @@ def _staged_native_expected_size(path):
                 offset += 16 + 256 * norm_dim * 4
             return offset
 
-        offset = matrix(offset)
-        return matrix(offset)
+        input_quantized = matrix_flag(offset) == 1
+        offset = matrix(offset, input_quantized)
+        output_flag = matrix_flag(offset)
+        return matrix(offset, input_quantized and output_flag == 1)
 
 
 def _check_staged_native_file(path):

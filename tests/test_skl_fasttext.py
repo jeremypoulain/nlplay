@@ -6,7 +6,12 @@ from sklearn.base import clone, is_classifier
 from sklearn.exceptions import NotFittedError
 
 from nlplay.models.pytorch.calibration import calibration_metrics
-from nlplay.models.sklearn.classifiers.skl_fasttext import FastTextClassifier, _fasttext, _save_native
+from nlplay.models.sklearn.classifiers.skl_fasttext import (
+    FastTextClassifier,
+    _fasttext,
+    _save_native,
+    _staged_native_expected_size,
+)
 
 
 def _corpus(labels):
@@ -259,6 +264,52 @@ def test_save_model_checks_a_model_whose_words_are_not_utf8(tmp_path, monkeypatc
     with pytest.raises(OSError, match=r"fastText native save wrote 100 bytes.*refusing to publish it"):
         clf.save_model(destination, quantize=True, compress=False)
     assert destination.read_bytes() == good_quantized
+
+
+def test_save_model_accepts_a_dense_model_with_qout_and_non_utf8_words(tmp_path):
+    pytest.importorskip("fasttext")
+    # fastText writes the qout flag before the output matrix even when the model is dense, and its
+    # loader treats the output as quantized only when the input flag is set too. A quantize attempt
+    # on fewer than 256 input rows sets qout before failing, leaving exactly such a valid dense
+    # model; its non-UTF-8 words force the staged-file check in save_model.
+    corpus = tmp_path / "train.txt"
+    corpus.write_bytes(
+        b"__label__0 caf\xe9 lait caf\xe9 end\n" * 10 + b"__label__1 th\xe9 caf\xe9 gar\xe7on\n" * 10
+    )
+    native = _fasttext().train_supervised(
+        str(corpus), lr=0.5, epoch=1, dim=3, bucket=1000, thread=1, verbose=0, minCount=1, wordNgrams=1,
+    )
+    with pytest.raises(ValueError, match="256"):
+        native.quantize(qout=True)
+    assert not native.is_quantized()
+    assert native.f.getArgs().qout
+    source = tmp_path / "source.bin"
+    native.save_model(str(source))
+    assert _staged_native_expected_size(source) == source.stat().st_size
+
+    clf = FastTextClassifier.load(source, verbose=0)
+    destination = tmp_path / "dest.bin"
+    clf.save_model(destination, compress=False)
+    good = destination.read_bytes()
+    good_sidecar = Path(str(destination) + ".labels.json").read_bytes()
+    reloaded = FastTextClassifier.load(destination, verbose=0)
+    assert not reloaded._model.is_quantized()
+    assert reloaded._model.f.getArgs().qout
+
+    # Every truncation of the valid file (header, dictionary, input and output matrices) is refused
+    # and leaves the published model and sidecar untouched.
+    for cut in range(len(good)):
+        def truncated(path, cut=cut):
+            Path(path).write_bytes(good[:cut])
+
+        clf._model.save_model = truncated
+        try:
+            with pytest.raises(OSError, match="refusing to publish it"):
+                clf.save_model(destination, compress=False)
+        finally:
+            del clf._model.save_model
+        assert destination.read_bytes() == good
+        assert Path(str(destination) + ".labels.json").read_bytes() == good_sidecar
 
 
 def test_save_model_quantize_true_on_a_model_loaded_already_quantized(tmp_path):
