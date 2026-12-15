@@ -1,5 +1,6 @@
 import dataclasses
 import datetime
+import decimal
 import enum
 import functools
 import hashlib
@@ -170,6 +171,49 @@ class PrefixEnum(enum.Enum):
     B = "b:"
 
 
+class StrPrefixEnum(str, enum.Enum):
+    A = "a:"
+    B = "b:"
+
+
+class BytesPrefixEnum(bytes, enum.Enum):
+    A = b"a:"
+    B = b"b:"
+
+
+class ShoutStr(str):
+    """A str subclass whose upper() differs from plain str's."""
+
+    def upper(self):
+        return "!" + super().upper()
+
+
+class ModeCleaner:
+    mode = "base:"
+
+    @classmethod
+    def render(cls, text):
+        return cls.mode + text
+
+    @classmethod
+    def via_helper(cls, text):
+        return cls.helper(text)
+
+    @classmethod
+    def helper(cls, text):
+        return "base-helper:" + text
+
+
+class SubModeCleaner(ModeCleaner):
+    mode = "sub:"
+
+
+class SubHelperCleaner(ModeCleaner):
+    @classmethod
+    def helper(cls, text):
+        return "sub-helper:" + text
+
+
 class ExtraAttrEnum(enum.Enum):
     """An enum whose members carry an attribute their repr does not show."""
 
@@ -193,6 +237,19 @@ class MethodConfig:
 
 def attribute_cleaner(text):
     return attribute_cleaner.prefix + text
+
+
+def _wrapping_decorator(fn):
+    @functools.wraps(fn)
+    def wrapper(text):
+        return fn(text)
+
+    return wrapper
+
+
+@_wrapping_decorator
+def decorated_upper_cleaner(text):
+    return text.upper()
 
 
 FAIL_CLEANER = {"fail": False}
@@ -419,6 +476,26 @@ def test_ordinary_cleaner_cache_keys_are_unchanged():
         "4171058404b56153c41eefc5e669b3638584ae3a",
         "b062630eede2f03a520ade4a4490ad33b4213205",
     )
+    # Built-ins passed directly whose name identifies their receiver keep their 0.1.0 key
+    # exactly, with no receiver configuration added (float.fromhex, dict.fromkeys, len).
+    assert _func_signature(float.fromhex) == (
+        "builtins.float.fromhex",
+        "899fb8a336d55a289767f6fc6c6a3eaa2e00603c",
+        "da39a3ee5e6b4b0d3255bfef95601890afd80709",
+    )
+    assert _func_signature(dict.fromkeys) == (
+        "builtins.dict.fromkeys",
+        "a0dcedc8a50581126402a1d21807512e8b50cd8b",
+        "da39a3ee5e6b4b0d3255bfef95601890afd80709",
+    )
+    assert _func_signature(len) == (
+        "builtins.len",
+        "a573b540d2dde90ba6da3b9d6286c8ec60c10044",
+        "da39a3ee5e6b4b0d3255bfef95601890afd80709",
+    )
+    assert _callable_config_parts(float.fromhex) == ([], True)
+    assert _stable_config_repr(float.fromhex) == "<function builtins.float.fromhex>"
+    assert _stable_config_repr(dict.fromkeys) == "<function builtins.dict.fromkeys>"
     assert _callable_config_parts(upper_cleaner) == ([], True)
     assert _callable_config_parts(prefix_cleaner) == (["defaults=('')"], True)
     assert _callable_config_parts(functools.partial(prefix_cleaner, prefix="a:")) == (
@@ -475,6 +552,41 @@ def test_ordinary_cleaner_cache_keys_are_unchanged():
     assert _stable_config_repr({1, 2}) == "set({1, 2})"
     # A repr=False field is still rendered, with the same spelling, even though repr hides it.
     assert _stable_config_repr(ReprHiddenContainerConfig((1,))) == "ReprHiddenContainerConfig(marks=(1,))"
+    # Set and frozenset fields keep the generated repr, iteration order included (on CPython
+    # {9, 1} iterates as [9, 1], not sorted), singleton tuples keep their comma, and a
+    # namedtuple field keeps its generated repr, as the 0.1.0 dataclass repr keyed them.
+    assert _stable_config_repr(AnyFieldConfig({9, 1})) == repr(AnyFieldConfig({9, 1}))
+    assert _stable_config_repr(AnyFieldConfig(frozenset({9, 1}))) == repr(AnyFieldConfig(frozenset({9, 1})))
+    assert _stable_config_repr(AnyFieldConfig((1,))) == repr(AnyFieldConfig((1,)))
+    assert _stable_config_repr(AnyFieldConfig(Point(1))) == repr(AnyFieldConfig(Point(1)))
+    # Outside a dataclass field the same values keep their 0.1.0 container rendering.
+    assert _stable_config_repr(Point(1)) == f"{Point.__module__}.Point(1)"
+    assert _stable_config_repr({9, 1}) == "set({1, 9})"
+    # Exact date/datetime/Decimal values keep their 0.1.0 repr rendering, in a field too.
+    assert _stable_config_repr(datetime.date(2024, 1, 1)) == "datetime.date(2024, 1, 1)"
+    assert _stable_config_repr(datetime.datetime(2024, 1, 1, 2, 3)) == "datetime.datetime(2024, 1, 1, 2, 3)"
+    assert _stable_config_repr(AnyFieldConfig(datetime.date(2024, 1, 1))) == repr(
+        AnyFieldConfig(datetime.date(2024, 1, 1))
+    )
+    assert _stable_config_repr(decimal.Decimal("1.5")) == "Decimal('1.5')"
+    assert _stable_config_repr(AnyFieldConfig(frozenset({1, 2}))) == repr(AnyFieldConfig(frozenset({1, 2})))
+    # Enums mixing in str or bytes keep their 0.1.0 repr rendering too: the builtin
+    # mixin's own staticmethod (str.maketrans) is not custom enum behaviour.
+    assert _stable_config_repr(StrPrefixEnum.A) == repr(StrPrefixEnum.A)
+    assert _stable_config_repr(BytesPrefixEnum.A) == repr(BytesPrefixEnum.A)
+    assert _stable_config_repr(AnyFieldConfig(StrPrefixEnum.A)) == repr(AnyFieldConfig(StrPrefixEnum.A))
+    # Exact re.Pattern and pathlib.Path values keep their 0.1.0 repr rendering, in a
+    # field too (compared with repr itself, so the OS flavour of Path is not pinned).
+    assert _stable_config_repr(re.compile("hello")) == "re.compile('hello')"
+    assert _stable_config_repr(re.compile("hello", re.I)) == repr(re.compile("hello", re.I))
+    assert _stable_config_repr(Path("a/b")) == repr(Path("a/b"))
+    assert _stable_config_repr(AnyFieldConfig(Path("a/b"))) == repr(AnyFieldConfig(Path("a/b")))
+    assert _stable_config_repr(AnyFieldConfig(re.compile("hello"))) == repr(AnyFieldConfig(re.compile("hello")))
+    # A primitive subclass instance is identified by its class as well as its value:
+    # its 0.1.0 plain-value rendering shared a key with plain values and with other
+    # subclasses whose methods (here upper()) clean differently.
+    assert _stable_config_repr(ShoutStr("x")) == f"{ShoutStr.__module__}.ShoutStr('x')"
+    assert _stable_config_repr("x") == "'x'"
 
 
 def test_preprocess_csv_distinguishes_configuration_hidden_by_repr(tmp_path):
@@ -510,8 +622,9 @@ def test_preprocess_csv_distinguishes_configuration_hidden_by_repr(tmp_path):
     assert texts_a == ["a:hello"] and texts_b == ["b:hello"] and out_a != out_b
     assert run(make_captured(ReprHiddenConfig("b:")))[0] == out_b
 
-    # An object whose state is in its __dict__ is identified by that state even when its
-    # __repr__ hides it, whether captured or holding the configuration of another cleaner.
+    # An object of a factory-defined class (HiddenRepr is defined in this test) is
+    # uncacheable, __dict__ state and custom __repr__ alike: it is rebuilt afresh with
+    # correct output every time and never reuses another configuration's file.
     class HiddenRepr:
         def __init__(self, prefix):
             self.prefix = prefix
@@ -522,7 +635,10 @@ def test_preprocess_csv_distinguishes_configuration_hidden_by_repr(tmp_path):
     out_a, texts_a = run(make_captured(HiddenRepr("a:")))
     out_b, texts_b = run(make_captured(HiddenRepr("b:")))
     assert texts_a == ["a:hello"] and texts_b == ["b:hello"] and out_a != out_b
-    assert run(make_captured(HiddenRepr("b:")))[0] == out_b
+    assert run(make_captured(HiddenRepr("b:")))[0] != out_b
+    assert run(make_captured(HiddenRepr("b:")))[1] == ["b:hello"]
+    assert _stable_config_repr(HiddenRepr("a:")) is None
+    assert _func_signature(make_captured(HiddenRepr("a:")))[1:] == (None, None)
 
     def make_mapped(fn):
         def clean(text):
@@ -535,8 +651,8 @@ def test_preprocess_csv_distinguishes_configuration_hidden_by_repr(tmp_path):
     assert texts_a == ["a:hello"] and texts_b == ["b:hello"] and out_a != out_b
     assert run(make_mapped(PrefixCleaner("b:")))[0] == out_b
 
-    # A callable instance of a factory-defined class stores no state of its own: the prefix
-    # lives in the closure of its __call__, so that closure is part of its identification.
+    # A callable instance of a factory-defined class is uncacheable: its __call__ may
+    # close over the factory, and that behaviour is not identified piecemeal.
     def make_factory_instance(prefix):
         class FactoryCleaner:
             def __call__(self, text):
@@ -547,11 +663,12 @@ def test_preprocess_csv_distinguishes_configuration_hidden_by_repr(tmp_path):
     out_a, texts_a = run(make_mapped(make_factory_instance("a:")))
     out_b, texts_b = run(make_mapped(make_factory_instance("b:")))
     assert texts_a == ["a:hello"] and texts_b == ["b:hello"] and out_a != out_b
-    assert run(make_mapped(make_factory_instance("b:")))[0] == out_b
+    assert run(make_mapped(make_factory_instance("b:")))[0] != out_b
+    assert _stable_config_repr(make_factory_instance("a:")) is None
+    assert _func_signature(make_mapped(make_factory_instance("a:")))[1:] == (None, None)
 
     # A value with no readable state is not identified by a harmless-looking repr either.
     assert _stable_config_repr(object()) is None
-    assert _stable_config_repr(re.compile("hello")) is None
     assert _stable_config_repr(PrefixEnum.A) == "<PrefixEnum.A: 'a:'>"
 
 
@@ -736,6 +853,9 @@ def test_preprocess_csv_distinguishes_defaultdict_factories(tmp_path):
 
 
 def test_preprocess_csv_distinguishes_factory_defined_classes(tmp_path):
+    # Factory-defined classes are uncacheable: every case below cleans afresh into its own
+    # file with correct output, and no two configurations (nor a configuration repeated)
+    # ever share a cached file. Only the module-level neighbour at the end still caches.
     src = _write_csv(tmp_path / "data" / "train.csv", [["hello", 0]], header=["text", "label"])
     cache_dir = tmp_path / "cache"
 
@@ -755,7 +875,10 @@ def test_preprocess_csv_distinguishes_factory_defined_classes(tmp_path):
     out_a, texts_a = run(make_instance("a:"))
     out_b, texts_b = run(make_instance("b:"))
     assert texts_a == ["a:hello"] and texts_b == ["b:hello"] and out_a != out_b
-    assert run(make_instance("b:"))[0] == out_b
+    assert run(make_instance("b:"))[0] != out_b
+    assert _stable_config_repr(make_instance("a:")) is None
+    assert _stable_config_repr(type(make_instance("a:"))) is None
+    assert _func_signature(make_instance("a:"))[1:] == (None, None)
 
     # A bound method whose owner reads a class attribute set from the factory variable.
     def make_bound(prefix):
@@ -770,7 +893,9 @@ def test_preprocess_csv_distinguishes_factory_defined_classes(tmp_path):
     out_a, texts_a = run(make_bound("a:"))
     out_b, texts_b = run(make_bound("b:"))
     assert texts_a == ["a:hello"] and texts_b == ["b:hello"] and out_a != out_b
-    assert run(make_bound("b:"))[0] == out_b
+    assert run(make_bound("b:"))[0] != out_b
+    assert _stable_config_repr(make_bound("a:")) is None
+    assert _func_signature(make_bound("a:"))[1:] == (None, None)
 
     # The factory-defined class itself, captured by a wrapper cleaner.
     def make_class(prefix):
@@ -792,8 +917,12 @@ def test_preprocess_csv_distinguishes_factory_defined_classes(tmp_path):
     out_a, texts_a = run(make_class_wrapper("a:"))
     out_b, texts_b = run(make_class_wrapper("b:"))
     assert texts_a == ["a:hello"] and texts_b == ["b:hello"] and out_a != out_b
+    assert run(make_class_wrapper("b:"))[0] != out_b
+    assert _stable_config_repr(make_class("a:")) is None
+    assert _stable_config_repr(make_class("a:").clean) is None
+    assert _func_signature(make_class_wrapper("a:"))[1:] == (None, None)
 
-    # A factory-defined dataclass whose methods close over the prefix, used directly and captured.
+    # A factory-defined dataclass whose methods close over the prefix, used directly.
     def make_dataclass(prefix):
         @dataclasses.dataclass
         class FactoryDataclass:
@@ -807,6 +936,9 @@ def test_preprocess_csv_distinguishes_factory_defined_classes(tmp_path):
     out_a, texts_a = run(make_dataclass("a:"))
     out_b, texts_b = run(make_dataclass("b:"))
     assert texts_a == ["a:xhello"] and texts_b == ["b:xhello"] and out_a != out_b
+    assert run(make_dataclass("b:"))[0] != out_b
+    assert _stable_config_repr(make_dataclass("a:")) is None
+    assert _func_signature(make_dataclass("a:"))[1:] == (None, None)
 
     # Neighbouring case: a module-level dataclass with a custom method keeps working and caching.
     def make_method_wrapper(prefix):
@@ -888,6 +1020,10 @@ def test_hidden_subclass_and_native_state_is_unidentifiable():
 
     assert _stable_config_repr(with_extra(ExtraStr("x"), "a")) is None
     assert _stable_config_repr(with_extra(ExtraInt(1), "a")) is None
+    # A factory-defined primitive subclass instance is uncacheable even with no extra
+    # state: its class may clean through attributes or methods its plain value hides.
+    assert _stable_config_repr(ExtraStr("x")) is None
+    assert _stable_config_repr(ExtraInt(1)) is None
 
     class MyPartial(functools.partial):
         pass
@@ -960,9 +1096,8 @@ def test_deeply_nested_function_code_is_unidentifiable():
 
 def test_unidentifiable_code_constants_do_not_share_a_cache_key(tmp_path):
     # Two generated cleaners with identical bytecode except for a datetime.date constant:
-    # the date cannot be identified by the object renderer, so both cleaners are
-    # uncacheable (None) instead of sharing one placeholder fingerprint and reusing
-    # each other's cached csv.
+    # the date keeps its 0.1.0 repr rendering, so the same date reuses its cached csv and
+    # a different date gets a different one. An opaque object constant (below) is None.
     src = _write_csv(tmp_path / "data" / "train.csv", [["hello", 0]], header=["text", "label"])
     cache_dir = tmp_path / "cache"
 
@@ -985,11 +1120,15 @@ def test_unidentifiable_code_constants_do_not_share_a_cache_key(tmp_path):
     assert pd.read_csv(first)["text"].tolist() == ["2024-01-01hello"]
     second = preprocess_csv(src, make_cleaner(False), text_col=0, ncore=1, cache_dir=cache_dir)
     assert pd.read_csv(second)["text"].tolist() == ["2024-01-02hello"] and second != first
-    # Uncacheable: the same cleaner again is cleaned afresh into its own file.
-    assert preprocess_csv(src, make_cleaner(True), text_col=0, ncore=1, cache_dir=cache_dir) != first
-    assert _func_signature(make_cleaner(True))[1:] == (None, None)
+    # The same date again is an ordinary cache hit, for both dates.
+    assert preprocess_csv(src, make_cleaner(True), text_col=0, ncore=1, cache_dir=cache_dir) == first
+    assert preprocess_csv(src, make_cleaner(False), text_col=0, ncore=1, cache_dir=cache_dir) == second
+    assert _func_signature(make_cleaner(True))[1] is not None
+    assert _func_signature(make_cleaner(True)) != _func_signature(make_cleaner(False))
 
-    # Neighbouring case: an identifiable literal constant keeps its fingerprint.
+    # Neighbouring cases: identifiable literal constants keep their fingerprint and stay
+    # distinct, while an opaque object constant is unidentifiable (None) rather than a
+    # shared placeholder two different constants could collapse into.
     def clean_base(text):
         return text
 
@@ -999,8 +1138,16 @@ def test_unidentifiable_code_constants_do_not_share_a_cache_key(tmp_path):
         fn.__module__ = __name__
         return fn
 
-    assert _stable_config_repr(with_const(datetime.date(2024, 1, 1))) is None
+    assert _stable_config_repr(with_const(datetime.date(2024, 1, 1))) is not None
+    assert _stable_config_repr(with_const(datetime.date(2024, 1, 1))) == _stable_config_repr(
+        with_const(datetime.date(2024, 1, 1))
+    )
+    assert _stable_config_repr(with_const(datetime.date(2024, 1, 1))) != _stable_config_repr(
+        with_const(datetime.date(2024, 1, 2))
+    )
     assert _stable_config_repr(with_const("2024-01-01")) != _stable_config_repr(with_const("2024-01-02"))
+    assert _stable_config_repr(with_const(object())) is None
+    assert _func_signature(with_const(object()))[1:] == (None, None)
 
 
 def test_class_bound_builtin_method_identifies_its_class(tmp_path):
@@ -1026,21 +1173,24 @@ def test_class_bound_builtin_method_identifies_its_class(tmp_path):
 
         return clean
 
-    # The cleaner captures only the bound built-in, not the class: the class receiver
-    # (with its factory attribute) is part of the identity, so the two configurations
-    # differ and the same one again is a cache hit.
+    # The cleaner captures only the bound built-in, not the class: a factory-defined
+    # class receiver is unidentifiable, so both configurations are rebuilt afresh with
+    # correct output and never reuse a cached file.
     out_a, texts_a = run(make_cleaner("a:"))
     out_b, texts_b = run(make_cleaner("b:"))
     assert texts_a == ["a:hello"] and texts_b == ["b:hello"] and out_a != out_b
-    assert run(make_cleaner("b:"))[0] == out_b
-    assert _stable_config_repr(make_fromkeys("a:")) != _stable_config_repr(make_fromkeys("b:"))
-    assert _func_signature(make_fromkeys("a:"))[1:] != _func_signature(make_fromkeys("b:"))[1:]
-    # An ordinary class receiver remains stable and cacheable.
-    assert _stable_config_repr(dict.fromkeys) == "<function builtins.dict.fromkeys> self=<class builtins.dict>"
-    assert _callable_config_parts(dict.fromkeys)[1] is True
+    assert run(make_cleaner("b:"))[0] != out_b
+    assert run(make_cleaner("b:"))[1] == ["b:hello"]
+    assert _stable_config_repr(make_fromkeys("a:")) is None
+    assert _stable_config_repr(make_fromkeys("b:")) is None
+    assert _func_signature(make_fromkeys("a:"))[1:] == (None, None)
+    assert _func_signature(make_cleaner("a:"))[1:] == (None, None)
+    # An ordinary class receiver remains stable and cacheable, under its plain name.
+    assert _stable_config_repr(dict.fromkeys) == "<function builtins.dict.fromkeys>"
+    assert _callable_config_parts(dict.fromkeys) == ([], True)
 
     # The same class-receiver case for a factory-defined Python classmethod captured
-    # without its class.
+    # without its class: likewise uncacheable.
     def make_bound_method(prefix):
         class FactoryCleaner:
             prefix_attr = prefix
@@ -1054,7 +1204,275 @@ def test_class_bound_builtin_method_identifies_its_class(tmp_path):
     out_a, texts_a = run(make_bound_method("a:"))
     out_b, texts_b = run(make_bound_method("b:"))
     assert texts_a == ["a:hello"] and texts_b == ["b:hello"] and out_a != out_b
-    assert run(make_bound_method("b:"))[0] == out_b
+    assert run(make_bound_method("b:"))[0] != out_b
+    assert _stable_config_repr(make_bound_method("a:")) is None
+    assert _func_signature(make_bound_method("a:"))[1:] == (None, None)
+
+
+def test_factory_class_assigned_module_functions_do_not_share_a_cache_key(tmp_path):
+    # Round-3 regression: a factory assigns a module-level function as a staticmethod on
+    # its class, and the cleaner reaches it through a captured class-bound built-in
+    # (fromkeys.__self__.render). The factory receiver is unidentifiable, so assigning
+    # upper_cleaner and then lower_cleaner can never share the first cached csv.
+    src = _write_csv(tmp_path / "data" / "train.csv", [["hello", 0]], header=["text", "label"])
+    cache_dir = tmp_path / "cache"
+
+    def run(cleaner):
+        out = preprocess_csv(src, cleaner, text_col=0, ncore=1, cache_dir=cache_dir)
+        return out, pd.read_csv(out)["text"].tolist()
+
+    def make_lookup(render_fn):
+        class Lookup(dict):
+            pass
+
+        Lookup.render = staticmethod(render_fn)
+        return Lookup
+
+    def make_cleaner(render_fn):
+        fromkeys = make_lookup(render_fn).fromkeys
+
+        def clean(text):
+            return fromkeys.__self__.render(text)
+
+        return clean
+
+    out_upper, texts_upper = run(make_cleaner(upper_cleaner))
+    out_lower, texts_lower = run(make_cleaner(lower_cleaner))
+    assert texts_upper == ["HELLO"] and texts_lower == ["hello"] and out_lower != out_upper
+    # Uncacheable through every path a cleaner can carry it: directly, captured in a
+    # closure, in a partial, in a dataclass field and as an instance attribute.
+    out_again, texts_again = run(make_cleaner(lower_cleaner))
+    assert texts_again == ["hello"] and out_again != out_lower
+    assert _stable_config_repr(make_lookup(upper_cleaner)) is None
+    assert _stable_config_repr(make_lookup(upper_cleaner).fromkeys) is None
+    assert _stable_config_repr(make_lookup(lower_cleaner).fromkeys) is None
+    assert _stable_config_repr(functools.partial(make_lookup(upper_cleaner).fromkeys)) is None
+    assert _stable_config_repr(AnyFieldConfig(make_lookup(upper_cleaner).fromkeys)) is None
+    assert _stable_config_repr(types.SimpleNamespace(fn=make_lookup(upper_cleaner).fromkeys)) is None
+    assert _func_signature(make_cleaner(upper_cleaner))[1:] == (None, None)
+    assert _func_signature(make_lookup(upper_cleaner).fromkeys)[1:] == (None, None)
+
+
+def test_factory_class_static_and_class_method_kinds_do_not_share_a_cache_key(tmp_path):
+    # Round-3 regression: one factory installs the same local render as a staticmethod
+    # or as a classmethod. Called through the factory class they differ by the class
+    # argument, so they must never share a key: both receivers are uncacheable.
+    src = _write_csv(tmp_path / "data" / "train.csv", [["hello", 0]], header=["text", "label"])
+    cache_dir = tmp_path / "cache"
+
+    def run(cleaner):
+        out = preprocess_csv(src, cleaner, text_col=0, ncore=1, cache_dir=cache_dir)
+        return out, pd.read_csv(out)["text"].tolist()
+
+    def make_lookup(kind):
+        class Lookup(dict):
+            pass
+
+        def render(*args):
+            return ("class:" if len(args) > 1 else "static:") + args[-1]
+
+        Lookup.render = staticmethod(render) if kind == "static" else classmethod(render)
+        return Lookup
+
+    def make_cleaner(kind):
+        fromkeys = make_lookup(kind).fromkeys
+
+        def clean(text):
+            return fromkeys.__self__.render(text)
+
+        return clean
+
+    out_static, texts_static = run(make_cleaner("static"))
+    out_class, texts_class = run(make_cleaner("classmethod"))
+    assert texts_static == ["static:hello"] and texts_class == ["class:hello"]
+    assert out_class != out_static
+    out_again, texts_again = run(make_cleaner("classmethod"))
+    assert texts_again == ["class:hello"] and out_again != out_class
+    # The descriptors themselves and both bound receivers are unidentifiable.
+    assert _stable_config_repr(make_lookup("static").__dict__["render"]) is None
+    assert _stable_config_repr(make_lookup("classmethod").__dict__["render"]) is None
+    assert _stable_config_repr(make_lookup("static").fromkeys) is None
+    assert _stable_config_repr(make_lookup("classmethod").fromkeys) is None
+    assert _stable_config_repr(make_lookup("classmethod").render) is None
+    assert _func_signature(make_cleaner("static"))[1:] == (None, None)
+    assert _func_signature(make_cleaner("classmethod"))[1:] == (None, None)
+
+
+def test_inherited_classmethod_receiver_is_part_of_the_cache_key(tmp_path):
+    # A Python classmethod inherited from a module-level base is bound to the subclass:
+    # cls.mode and cls.helper() are the subclass's, so SubModeCleaner.render and
+    # SubHelperCleaner.via_helper must not share ModeCleaner.render / via_helper's key,
+    # whether passed directly or captured. The defining class keeps its plain key.
+    src = _write_csv(tmp_path / "data" / "train.csv", [["hello", 0]], header=["text", "label"])
+    cache_dir = tmp_path / "cache"
+
+    def run(cleaner):
+        out = preprocess_csv(src, cleaner, text_col=0, ncore=1, cache_dir=cache_dir)
+        return out, pd.read_csv(out)["text"].tolist()
+
+    assert _callable_config_parts(ModeCleaner.render) == ([], True)
+    assert _callable_config_parts(ModeCleaner.via_helper) == ([], True)
+    assert _func_signature(SubModeCleaner.render) != _func_signature(ModeCleaner.render)
+    assert _func_signature(SubHelperCleaner.via_helper) != _func_signature(ModeCleaner.via_helper)
+    assert _stable_config_repr(SubModeCleaner.render) != _stable_config_repr(ModeCleaner.render)
+
+    out_base, texts_base = run(ModeCleaner.render)
+    out_sub, texts_sub = run(SubModeCleaner.render)
+    assert texts_base == ["base:hello"] and texts_sub == ["sub:hello"] and out_sub != out_base
+    assert run(SubModeCleaner.render)[0] == out_sub
+    out_sub_helper, texts_sub_helper = run(SubHelperCleaner.via_helper)
+    assert texts_sub_helper == ["sub-helper:hello"] and out_sub_helper not in (out_base, out_sub)
+
+    def make_captured(method):
+        def clean(text):
+            return method(text)
+
+        return clean
+
+    out_cap_base, _ = run(make_captured(ModeCleaner.render))
+    out_cap_sub, texts_cap_sub = run(make_captured(SubModeCleaner.render))
+    assert texts_base == ["base:hello"] and texts_cap_sub == ["sub:hello"]
+    assert out_cap_sub != out_base and out_cap_sub != out_cap_base
+    assert run(make_captured(SubModeCleaner.render))[0] == out_cap_sub
+
+
+def test_primitive_subclass_cleaners_do_not_share_a_plain_value_cache_key(tmp_path):
+    # A cleaner calling upper() on a captured ShoutStr cleans differently from the same
+    # plain str value, so the subclass identity is part of the key and both still cache.
+    src = _write_csv(tmp_path / "data" / "train.csv", [["hello", 0]], header=["text", "label"])
+    cache_dir = tmp_path / "cache"
+
+    def make_cleaner(prefix):
+        def clean(text):
+            return prefix.upper() + text
+
+        return clean
+
+    def run(cleaner):
+        out = preprocess_csv(src, cleaner, text_col=0, ncore=1, cache_dir=cache_dir)
+        return out, pd.read_csv(out)["text"].tolist()
+
+    out_plain, texts_plain = run(make_cleaner("a:"))
+    out_shout, texts_shout = run(make_cleaner(ShoutStr("a:")))
+    assert texts_plain == ["A:hello"] and texts_shout == ["!A:hello"] and out_shout != out_plain
+    assert run(make_cleaner("a:"))[0] == out_plain
+    assert run(make_cleaner(ShoutStr("a:")))[0] == out_shout
+
+
+def test_exact_pattern_and_path_cleaners_keep_their_repr_cache_key(tmp_path):
+    # A captured compiled pattern (or Path) keeps its repr key: different patterns get
+    # different files and the same pattern again is an ordinary cache hit.
+    src = _write_csv(tmp_path / "data" / "train.csv", [["hello", 0]], header=["text", "label"])
+    cache_dir = tmp_path / "cache"
+
+    def make_cleaner(pattern):
+        def clean(text):
+            return pattern.sub("x", text)
+
+        return clean
+
+    def run(cleaner):
+        out = preprocess_csv(src, cleaner, text_col=0, ncore=1, cache_dir=cache_dir)
+        return out, pd.read_csv(out)["text"].tolist()
+
+    out_a, texts_a = run(make_cleaner(re.compile("l+")))
+    out_b, texts_b = run(make_cleaner(re.compile("h")))
+    assert texts_a == ["hexo"] and texts_b == ["xello"] and out_b != out_a
+    assert run(make_cleaner(re.compile("l+")))[0] == out_a
+
+
+def test_unreachable_functions_and_modules_do_not_share_a_cache_key(tmp_path):
+    # Functions and modules that are not reachable from their module under their name
+    # (exec/eval products, a qualname reassigned after creation, a module object built
+    # by hand) are not identified by that name: they are rebuilt afresh, correctly.
+    src = _write_csv(tmp_path / "data" / "train.csv", [["hello", 0]], header=["text", "label"])
+    cache_dir = tmp_path / "cache"
+
+    def run(cleaner):
+        out = preprocess_csv(src, cleaner, text_col=0, ncore=1, cache_dir=cache_dir)
+        return out, pd.read_csv(out)["text"].tolist()
+
+    def make_exec(kind):
+        namespace = {}
+        body = "text.upper()" if kind == "upper" else "text.lower()"
+        exec(f"def exec_only_cleaner(text):\n    return {body}\n", {"__name__": __name__}, namespace)
+        return namespace["exec_only_cleaner"]
+
+    assert _stable_config_repr(make_exec("upper")) is None
+    assert _func_signature(make_exec("upper"))[1:] == (None, None)
+    out_upper, texts_upper = run(make_exec("upper"))
+    out_lower, texts_lower = run(make_exec("lower"))
+    assert texts_upper == ["HELLO"] and texts_lower == ["hello"] and out_lower != out_upper
+    assert run(make_exec("lower"))[0] != out_lower
+
+    def make_eval(prefix):
+        return eval(
+            "lambda text: prefix + text",
+            {"__name__": __name__, "prefix": prefix},
+            {},
+        )
+
+    assert _stable_config_repr(make_eval("a:")) is None
+    assert _func_signature(make_eval("a:"))[1:] == (None, None)
+    out_eval_a, texts_eval_a = run(make_eval("a:"))
+    out_eval_b, texts_eval_b = run(make_eval("b:"))
+    assert texts_eval_a == ["a:hello"] and texts_eval_b == ["b:hello"] and out_eval_b != out_eval_a
+
+    def make_spoofed(kind):
+        def clean(text):
+            return text.upper() if kind == "upper" else text.lower()
+
+        clean.__qualname__ = "spoofed_only_cleaner"
+        clean.__name__ = "spoofed_only_cleaner"
+        return clean
+
+    assert _stable_config_repr(make_spoofed("upper")) is None
+    assert _func_signature(make_spoofed("upper"))[1:] == (None, None)
+    assert _func_signature(make_spoofed("lower"))[1:] == (None, None)
+
+    def make_fake_module(prefix):
+        module = types.ModuleType("fake_helpers_only")
+        module.prefix = prefix
+        return module
+
+    def make_module_cleaner(module):
+        def clean(text):
+            return module.prefix + text
+
+        return clean
+
+    assert _stable_config_repr(make_fake_module("a:")) is None
+    assert _stable_config_repr(json) == "<module json>"
+    out_fake_a, texts_fake_a = run(make_module_cleaner(make_fake_module("a:")))
+    out_fake_b, texts_fake_b = run(make_module_cleaner(make_fake_module("b:")))
+    assert texts_fake_a == ["a:hello"] and texts_fake_b == ["b:hello"] and out_fake_b != out_fake_a
+    assert run(make_module_cleaner(make_fake_module("b:")))[0] != out_fake_b
+
+
+def test_decorated_module_level_cleaner_still_caches(tmp_path):
+    # A module-level cleaner wrapped by a decorator is still reachable from its module
+    # (through the wrapper stored under its name), so it keeps caching as before: the
+    # wrapper and the original it closes over are identified, not rejected.
+    src = _write_csv(tmp_path / "data" / "train.csv", [["hello", 0]], header=["text", "label"])
+    cache_dir = tmp_path / "cache"
+    assert _callable_config_parts(decorated_upper_cleaner)[1] is True
+    assert _stable_config_repr(decorated_upper_cleaner) is not None
+    out = preprocess_csv(src, decorated_upper_cleaner, text_col=0, ncore=1, cache_dir=cache_dir)
+    assert pd.read_csv(out)["text"].tolist() == ["HELLO"]
+    assert preprocess_csv(src, decorated_upper_cleaner, text_col=0, ncore=1, cache_dir=cache_dir) == out
+
+
+def test_spoofed_builtins_class_is_unidentifiable():
+    # A class built by type() claiming __module__ == "builtins" is not an interpreter
+    # singleton: only the known type objects from the types module are trusted there.
+    def make_spoofed(tag):
+        return type("SpoofedStr", (str,), {"__module__": "builtins", "tag": tag})
+
+    assert _stable_config_repr(make_spoofed(1)) is None
+    assert _stable_config_repr(make_spoofed(1)("x")) is None
+    assert _stable_config_repr(type(str.upper)) == "<class builtins.method_descriptor>"
+    assert _stable_config_repr(type(len)) == "<class builtins.builtin_function_or_method>"
+    assert _stable_config_repr(type(None)) == "<class builtins.NoneType>"
 
 
 def test_repr_spelling_stays_inside_dataclass_fields():
@@ -1063,6 +1481,8 @@ def test_repr_spelling_stays_inside_dataclass_fields():
     # wrappers of callables and objects stored in a field (a closure/defaults tuple, partial
     # args, an instance __dict__), nor into subclass containers, whose rendering never was
     # the generated repr: those keep the spelling they had before, so their keys do not move.
+    # A namedtuple field is the exception: its generated repr was its whole 0.1.0 rendering,
+    # so the field keeps that spelling instead of the typed container rendering.
     def make_cleaner(prefix):
         def clean(text):
             return prefix + text
@@ -1077,9 +1497,8 @@ def test_repr_spelling_stays_inside_dataclass_fields():
     assert "dict={'prefix': (1)}" in instance_text
     namespace_text = _stable_config_repr(AnyFieldConfig(types.SimpleNamespace(x=(1,))))
     assert "dict={'x': (1)}" in namespace_text
-    assert _stable_config_repr(AnyFieldConfig(Point(1))) == (
-        f"AnyFieldConfig(value={Point.__module__}.Point(1))"
-    )
+    assert _stable_config_repr(AnyFieldConfig(Point(1))) == repr(AnyFieldConfig(Point(1)))
+    assert _stable_config_repr(AnyFieldConfig(Point(1))) == "AnyFieldConfig(value=Point(x=1))"
     assert _stable_config_repr(AnyFieldConfig(TupleSubclass((1,)))) == (
         f"AnyFieldConfig(value={TupleSubclass.__module__}.TupleSubclass(1))"
     )
@@ -1095,10 +1514,10 @@ def test_repr_spelling_stays_inside_dataclass_fields():
 
 def test_type_created_factory_classes_are_distinguished(tmp_path):
     # A class built with type() inside a factory has a plain qualname (no "<locals>"), so the
-    # "<" test alone does not see it as factory-defined: two calls making classes of the same
-    # name but different class attributes must not share a cache key, whether the class is
-    # reached through a captured bound built-in, a bound classmethod, a callable instance,
-    # or captured directly.
+    # "<" test alone does not see it as factory-defined: it is not reachable from its module
+    # under that qualname, and every case below is uncacheable -- correct output, its own
+    # file every time, never a shared key -- whether reached through a captured bound
+    # built-in, a bound classmethod, a callable instance, or captured directly.
     src = _write_csv(tmp_path / "data" / "train.csv", [["hello", 0]], header=["text", "label"])
     cache_dir = tmp_path / "cache"
 
@@ -1118,7 +1537,9 @@ def test_type_created_factory_classes_are_distinguished(tmp_path):
     out_a, texts_a = run(make_lookup_cleaner("a:"))
     out_b, texts_b = run(make_lookup_cleaner("b:"))
     assert texts_a == ["a:hello"] and texts_b == ["b:hello"] and out_a != out_b
-    assert run(make_lookup_cleaner("b:"))[0] == out_b
+    assert run(make_lookup_cleaner("b:"))[0] != out_b
+    assert _func_signature(make_lookup_cleaner("a:"))[1:] == (None, None)
+    assert _stable_config_repr(type("Lookup", (dict,), {"prefix": "a:"}).fromkeys) is None
 
     def make_bound_method(prefix):
         def clean(cls, text):
@@ -1132,7 +1553,9 @@ def test_type_created_factory_classes_are_distinguished(tmp_path):
     out_a, texts_a = run(make_bound_method("a:"))
     out_b, texts_b = run(make_bound_method("b:"))
     assert texts_a == ["a:hello"] and texts_b == ["b:hello"] and out_a != out_b
-    assert run(make_bound_method("b:"))[0] == out_b
+    assert run(make_bound_method("b:"))[0] != out_b
+    assert _func_signature(make_bound_method("a:"))[1:] == (None, None)
+    assert _stable_config_repr(make_bound_method("a:")) is None
 
     def make_instance(prefix):
         def call(self, text):
@@ -1144,7 +1567,9 @@ def test_type_created_factory_classes_are_distinguished(tmp_path):
     out_a, texts_a = run(make_instance("a:"))
     out_b, texts_b = run(make_instance("b:"))
     assert texts_a == ["a:hello"] and texts_b == ["b:hello"] and out_a != out_b
-    assert run(make_instance("b:"))[0] == out_b
+    assert run(make_instance("b:"))[0] != out_b
+    assert _func_signature(make_instance("a:"))[1:] == (None, None)
+    assert _stable_config_repr(make_instance("a:")) is None
 
     def make_namedtuple_cleaner(fields):
         point = namedtuple("Point", fields)
@@ -1157,6 +1582,9 @@ def test_type_created_factory_classes_are_distinguished(tmp_path):
     out_a, texts_a = run(make_namedtuple_cleaner(["x"]))
     out_b, texts_b = run(make_namedtuple_cleaner(["y"]))
     assert texts_a == ["x:hello"] and texts_b == ["y:hello"] and out_a != out_b
+    assert run(make_namedtuple_cleaner(["y"]))[0] != out_b
+    assert _func_signature(make_namedtuple_cleaner(["x"]))[1:] == (None, None)
+    assert _stable_config_repr(namedtuple("Point", ["x"])) is None
 
 
 def test_preprocess_csv_stale_cleanup_respects_reading_arguments(tmp_path):
