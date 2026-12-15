@@ -31,11 +31,10 @@ represents the project in public.
 
 ## Reporting and enforcement
 
-Report unacceptable behavior privately with GitHub's reporting tool: on the issue, pull request or comment
-concerned, open the **...** menu, choose **Report content**, then **Report to repository admins**. The report
-reaches the maintainer, [@jeremypoulain](https://github.com/jeremypoulain), and is not visible to others. For
-behavior outside a specific comment, or if the maintainer is involved, use
-[GitHub's abuse report form](https://github.com/contact/report-abuse). Reports are handled promptly and privately. The maintainer may remove, edit or
+Report unacceptable behavior privately through [GitHub's abuse report form](https://github.com/contact/report-abuse),
+or from the **...** menu of the issue, pull request or comment concerned, with **Report content**. GitHub reviews
+reports confidentially and can act on any account. The maintainer,
+[@jeremypoulain](https://github.com/jeremypoulain), moderates the repository and handles what is reported in it. The maintainer may remove, edit or
 reject comments, commits, code, issues and other contributions that break this code, and may warn, temporarily
 ban or permanently ban a contributor, following the
 [enforcement guidelines](https://www.contributor-covenant.org/version/2/1/code_of_conduct/#enforcement-guidelines)
