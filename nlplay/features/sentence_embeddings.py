@@ -211,7 +211,7 @@ class SIFVectorizer(_WeightedAverageVectorizer):
 
     def _fit_weights(self) -> None:
         words = list(self.word_probs_)
-        self.word_weights_ = dict(zip(words, sif_weights([self.word_probs_[w] for w in words], self.a)))
+        self.word_weights_ = dict(zip(words, sif_weights([self.word_probs_[w] for w in words], self.a), strict=True))
 
     def _word_weight(self, word: str) -> float:
         return 1.0
@@ -273,7 +273,7 @@ class USIFVectorizer(_WeightedAverageVectorizer):
         probs = np.array([self.word_probs_[w] for w in words])
         self.a_ = usif_a(probs, self.n)
         self.min_prob_ = probs.min()
-        self.word_weights_ = dict(zip(words, usif_weights(probs, self.a_)))
+        self.word_weights_ = dict(zip(words, usif_weights(probs, self.a_), strict=True))
 
     def _word_weight(self, word: str) -> float:
         return float(usif_weights(self.min_prob_, self.a_))

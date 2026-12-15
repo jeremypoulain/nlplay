@@ -19,9 +19,9 @@ class LEAM(nn.Module):
         vocabulary_size: int,
         embedding_size: int,
         ngram: int = 55,
-        fc_hidden_sizes: list = [25],
-        fc_activation_functions: list = ["relu"],
-        fc_dropouts: list = [0.5],
+        fc_hidden_sizes: list | None = None,
+        fc_activation_functions: list | None = None,
+        fc_dropouts: list | None = None,
         pretrained_vec=None,
         update_embedding: bool = True,
         padding_idx: int = 0,
@@ -36,6 +36,12 @@ class LEAM(nn.Module):
             regularization_loss, 0 → disabled.
         """
         super(LEAM, self).__init__()
+        if fc_hidden_sizes is None:
+            fc_hidden_sizes = [25]
+        if fc_activation_functions is None:
+            fc_activation_functions = ["relu"]
+        if fc_dropouts is None:
+            fc_dropouts = [0.5]
 
         self.num_classes = num_classes
         self.pretrained_vec = pretrained_vec

@@ -1,5 +1,6 @@
 import logging
 import os
+import pickle
 import random
 
 import numpy as np
@@ -355,7 +356,7 @@ def test_reset_restores_optimizer_and_rng_even_when_the_model_snapshot_fails(tmp
     finder = LRFinder(model, optimizer, nn.CrossEntropyLoss(), memory_cache=False, cache_dir=str(tmp_path))
     try:
         optimizer.param_groups[0]["lr"] = 9.0
-        with pytest.raises(Exception):
+        with pytest.raises(pickle.UnpicklingError, match="Weights only load failed"):
             finder.reset()
         assert optimizer.param_groups[0]["lr"] == pytest.approx(0.1)
         assert torch.rand(1).item() == pytest.approx(expected)

@@ -137,7 +137,7 @@ class HashedFastText(nn.Module):
             )
         rows = [(featurizer.word2id_[w], i) for i, w in enumerate(words) if w in featurizer.word2id_]
         if rows:
-            ids, src = map(list, zip(*rows))
+            ids, src = map(list, zip(*rows, strict=True))
             self.embedding.weight[ids] = vectors[src].to(self.embedding.weight.device)
         return len(rows)
 

@@ -84,7 +84,7 @@ def test_folds_oof_predictions_metrics_and_results_file(tmp_path, monkeypatch):
     assert sorted(held_out.tolist()) == list(range(len(labels)))  # every item held out exactly once
 
     # The held-out fold never reaches the trainer: its train/val Subsets are disjoint from it and cover the rest
-    for (_, test_index), (train_ds, val_ds, test_ds) in zip(expected_folds, seen):
+    for (_, test_index), (train_ds, val_ds, test_ds) in zip(expected_folds, seen, strict=True):
         assert test_ds is None
         train_index, val_index = _indices(train_ds), _indices(val_ds)
         assert not set(train_index) & set(test_index)

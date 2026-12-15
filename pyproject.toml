@@ -90,7 +90,7 @@ line-length = 120
 target-version = "py310"
 
 [tool.ruff.lint]
-select = ["E", "F", "W"]
+select = ["E", "F", "W", "B"]
 # E501: about 45 lines are still longer than 120 characters, to wrap before enforcing it.
 # E731: small named lambdas are used on purpose (callbacks, factories).
 ignore = ["E501", "E731"]
@@ -103,6 +103,11 @@ ignore = ["E501", "E731"]
 
 [tool.coverage.run]
 source = ["nlplay"]
+
+[tool.pyright]
+typeCheckingMode = "basic"
+pythonVersion = "3.10"
+include = ["nlplay/data", "nlplay/models/pytorch/trainer.py"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

@@ -59,7 +59,7 @@ class CombinedOptimizer:
             raise ValueError(
                 f"The state has {len(state_dict['optimizers'])} optimizers, this CombinedOptimizer {len(self.optimizers)}"
             )
-        for opt, state in zip(self.optimizers, state_dict["optimizers"]):
+        for opt, state in zip(self.optimizers, state_dict["optimizers"], strict=True):
             opt.load_state_dict(state)
 
 
@@ -84,5 +84,5 @@ class CombinedScheduler:
             raise ValueError(
                 f"The state has {len(state_dict['schedulers'])} schedulers, this CombinedScheduler {len(self.schedulers)}"
             )
-        for scheduler, state in zip(self.schedulers, state_dict["schedulers"]):
+        for scheduler, state in zip(self.schedulers, state_dict["schedulers"], strict=True):
             scheduler.load_state_dict(state)

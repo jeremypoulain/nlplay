@@ -25,6 +25,7 @@ import zlib
 from enum import Enum
 from pathlib import Path, PosixPath, PurePath, PurePosixPath, PureWindowsPath, WindowsPath
 from tempfile import TemporaryDirectory
+from typing import Any, cast
 from uuid import uuid4
 
 import numpy as np
@@ -117,7 +118,8 @@ def _extract_archive(archive, folder):
         with tarfile.open(archive, "r:*") as source:
             for member in source:
                 if member.isreg():
-                    with source.extractfile(member) as reader, (folder / Path(member.name).name).open("wb") as writer:
+                    reader_source = cast(Any, source.extractfile(member))
+                    with reader_source as reader, (folder / Path(member.name).name).open("wb") as writer:
                         shutil.copyfileobj(reader, writer)
 
 
@@ -672,7 +674,7 @@ def _build_hf_dataset(info, folder):
     positions = {"label": info["lbl_col"], "text": info["text_col"]}
     if info["text_pair_col"] is not None:
         positions["text_pair"] = info["text_pair_col"]
-    order = sorted(positions, key=positions.get)
+    order = sorted(positions, key=lambda name: positions[name])
     if sorted(positions.values()) != list(range(len(positions))):
         raise ValueError(f"Columns of {info['dataset_name']} must be 0..{len(positions) - 1}: {positions}")
     names = hf.get("columns", order)
@@ -683,19 +685,19 @@ def _build_hf_dataset(info, folder):
                 continue
             logger.info("Downloading %s %s from the Hugging Face Hub (%s)...", info["dataset_name"], partition, hf["repo"])
             df = _read_hf_split(hf, hf["splits"][partition], download_dir)
-            out = {"label": _hf_labels(df[hf["label"]], label_names)}
+            data = {"label": _hf_labels(df[hf["label"]], label_names)}
             unescape = hf.get("unescape_newlines", False)
-            out["text"] = _join_text_columns(df, hf["text"], unescape)
+            data["text"] = _join_text_columns(df, hf["text"], unescape)
             if "text_pair" in positions:
-                out["text_pair"] = _join_text_columns(df, hf["text_pair"], unescape)
-            out = pd.DataFrame(out)
-            dropped = int((out["label"] < 0).sum())
+                data["text_pair"] = _join_text_columns(df, hf["text_pair"], unescape)
+            frame: pd.DataFrame = pd.DataFrame(data)
+            dropped = int((frame["label"] < 0).sum())
             if dropped:
                 logger.info("Dropping %d %s rows without a valid label", dropped, partition)
-                out = out[out["label"] >= 0]
-            out = out[order]
-            out.columns = names
-            out.to_csv(folder / info[file_key], header=info["header"] is not None, index=False, encoding="utf8")
+                frame = cast(pd.DataFrame, frame[frame["label"] >= 0])
+            frame = cast(pd.DataFrame, frame[order])
+            frame.columns = names
+            frame.to_csv(folder / info[file_key], header=info["header"] is not None, index=False, encoding="utf8")
     if info["label_file_name"]:
         _write_label_file(folder / info["label_file_name"], label_names, info["header"])
 
@@ -797,7 +799,7 @@ def _callable_extras_text(base, extras, value, _seen, _depth):
         return base
     if _depth > 8:
         return None
-    seen = set(_seen or ())
+    seen: set[int] = set(_seen or ())
     if id(value) in seen:
         return None
     seen.add(id(value))
@@ -862,7 +864,8 @@ def _class_is_factory_defined(cls):
     if "<" in qualname:
         return True
     try:
-        target = sys.modules.get(getattr(cls, "__module__", None))
+        module_name = getattr(cls, "__module__", None)
+        target = sys.modules.get(module_name) if isinstance(module_name, str) else None
         if target is None:
             return True
         for part in qualname.split("."):
@@ -1125,7 +1128,7 @@ def _stable_config_repr(value, _seen=None, _depth=0, _repr_spelling=False):
                 base_type = next(
                     t for t in (bool, int, float, complex, str, bytes) if isinstance(value, t)
                 )
-                return f"{type(value).__module__}.{type(value).__qualname__}({base_type.__repr__(value)})"
+                return f"{type(value).__module__}.{type(value).__qualname__}({cast(Any, base_type).__repr__(value)})"
             except Exception:
                 return None
         return repr(value)
@@ -1150,7 +1153,8 @@ def _stable_config_repr(value, _seen=None, _depth=0, _repr_spelling=False):
         # A module built by hand (types.ModuleType(...)) is not the loaded module of its
         # name: another object of the same name may carry different attributes.
         module_name = getattr(value, "__name__", None)
-        return f"<module {module_name}>" if sys.modules.get(module_name) is value else None
+        loaded = sys.modules.get(module_name) if isinstance(module_name, str) else None
+        return f"<module {module_name}>" if loaded is value else None
     if inspect.isfunction(value) or inspect.ismethod(value):
         if not _function_is_reachable(value):
             return None
@@ -1263,6 +1267,7 @@ def _stable_config_repr(value, _seen=None, _depth=0, _repr_spelling=False):
     if id(value) in _seen:
         return None
     _seen.add(id(value))
+    prefix = ""
     try:
         if isinstance(value, (dict, list, tuple, set, frozenset)):
             # A subclass renders with its type; one carrying instance state beyond its items is
@@ -1326,7 +1331,7 @@ def _stable_config_repr(value, _seen=None, _depth=0, _repr_spelling=False):
             if any(item is None for item in items):
                 return None
             if named_fields is not None:
-                rendered = ", ".join(f"{field}={text}" for field, text in zip(named_fields, items))
+                rendered = ", ".join(f"{field}={text}" for field, text in zip(named_fields, items, strict=False))
                 return f"{type(value).__name__}({rendered})"
             opening, closing = ("[", "]") if isinstance(value, list) else ("(", ")")
             singleton = "," if _repr_spelling and type(value) is tuple and len(items) == 1 else ""
@@ -1573,8 +1578,12 @@ def _func_signature(func):
     """
     source_target = func.func if isinstance(func, functools.partial) else func
     if not (inspect.isfunction(source_target) or inspect.ismethod(source_target) or inspect.isbuiltin(source_target)):
-        # A callable instance: identify it by its class and its __call__ code.
-        source_target = getattr(type(func), "__call__", func)
+        # A callable instance: identify it by its class and its __call__ code. Fetching __call__
+        # itself rather than testing callability, so B004's callable() would lose that code identity.
+        try:
+            source_target = type(func).__call__
+        except AttributeError:
+            source_target = func
     module_name = getattr(func, "__module__", None) or getattr(type(func), "__module__", None)
     qualname = getattr(func, "__qualname__", None)
     if isinstance(func, functools.partial):
@@ -1688,7 +1697,8 @@ def preprocess_csv(
         logger.debug("Preprocessing %s with %s without caching: its configuration cannot be identified", csv_file, func_name)
         out_file = os.path.join(cache_dir, "{}.{}.csv".format(stem, uuid4().hex))
 
-    if cacheable and os.path.exists(out_file) and os.path.exists(meta_file) and not force_rebuild:
+    if cacheable and meta_file is not None and os.path.exists(out_file) and os.path.exists(meta_file) \
+            and not force_rebuild:
         logger.info("Loading preprocessed data : {}".format(out_file))
         return out_file
 
@@ -1707,7 +1717,7 @@ def preprocess_csv(
             path, sep=sep, encoding=encoding, header=header is not None, index=False
         ),
     )
-    if cacheable:
+    if cacheable and meta is not None:
         # The metadata is written last, it marks the csv file as complete
         _atomic_write(meta_file, lambda path: Path(path).write_text(json.dumps(meta, indent=2), encoding="utf8"))
         # Only now that the replacement csv and its metadata are committed is the stale copy of
@@ -1721,7 +1731,8 @@ def preprocess_csv(
         # JSON round-trip so a tuple of columns compares equal to the list loaded from metadata
         current_args = {key: json.loads(json.dumps(meta[key])) for key in ("text_col", "header", "sep", "encoding")}
         for old_meta_file in glob.glob(os.path.join(cache_dir, glob.escape(stem) + ".*.csv.json")):
-            if os.path.abspath(old_meta_file) == os.path.abspath(meta_file):
+            # meta_file is set whenever cacheable, as is meta above
+            if os.path.abspath(old_meta_file) == os.path.abspath(cast(str, meta_file)):
                 continue
             try:
                 with open(old_meta_file, encoding="utf8") as f:
@@ -1958,16 +1969,16 @@ def _convert_word_vectors(vec_file, npy_file, vocab_file, meta_file, source, chu
     if has_header:
         next(lines)
 
-    def flush(chunk_words, tails):
+    def flush(out, chunk_words, tails):
         nonlocal total, total_sq
         values = np.fromstring(" ".join(tails), dtype=np.float32, sep=" ").reshape(-1, dim)
-        if len(words) + len(values) > vectors.shape[0]:
+        if len(words) + len(values) > out.shape[0]:
             # Same guard as the in-memory loader: the file gained rows between the
             # physical-line counting pass and this parsing pass.
             raise ValueError(
-                "{} changed while reading: counted {} rows but parsed more".format(vec_file, vectors.shape[0])
+                "{} changed while reading: counted {} rows but parsed more".format(vec_file, out.shape[0])
             )
-        vectors[len(words) : len(words) + len(values)] = values
+        out[len(words) : len(words) + len(values)] = values
         words.extend(chunk_words)
         values = values.astype(np.float64)
         total += values.sum()
@@ -1987,10 +1998,10 @@ def _convert_word_vectors(vec_file, npy_file, vocab_file, meta_file, source, chu
             chunk_words.append(parts[0])
             tails.append(parts[1] if dim == 1 else " ".join(parts[1:]))
             if len(chunk_words) == chunk_size:
-                flush(chunk_words, tails)
+                flush(vectors, chunk_words, tails)
                 chunk_words, tails = [], []
         if chunk_words:
-            flush(chunk_words, tails)
+            flush(vectors, chunk_words, tails)
         vectors.flush()
         if len(words) < n_rows:
             np.save(npy_file, vectors[: len(words)])
@@ -2043,13 +2054,14 @@ class CacheManager(object):
                 if not path.is_file():
                     continue
                 rel = path.relative_to(self.cache_dir)
-                # Entry names use "/" on every OS, like the patterns clear() takes
+                # Entry names use "/" on every OS, like the patterns clear() takes; rglob("*") only
+                # yields paths below the cache folder, so rel.parts is never empty
                 if detailed:
                     entry = rel.as_posix()
                 elif rel.parts[0] == PREPROCESSED_FOLDER and len(rel.parts) > 2:
                     entry = "/".join(rel.parts[:2])
                 else:
-                    entry = rel.parts[0]
+                    entry = cast(tuple[str, ...], rel.parts)[0]
                 rows.append((entry, path.stat().st_size))
 
         # Typed column: an empty cache gives an object column on pandas 2, which round() rejects

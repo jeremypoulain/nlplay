@@ -82,7 +82,7 @@ class MLP(nn.Module):
         self.hidden_sizes = [in_size, *fc_hidden_sizes, num_classes]
         modules = []
         for size_in, size_out, activation, dropout in zip(
-            self.hidden_sizes[:-2], self.hidden_sizes[1:-1], fc_activation_functions, fc_dropouts
+            self.hidden_sizes[:-2], self.hidden_sizes[1:-1], fc_activation_functions, fc_dropouts, strict=True
         ):
             modules.append(nn.Linear(in_features=size_in, out_features=size_out))
             activation_func = get_activation_func(activation)

@@ -18,8 +18,9 @@ def test_folded_nbsvm_matches_native_estimators(n_classes, loss, sparse):
     X = csr_matrix(X) if sparse else X
     model = NBSVM(loss=loss, binarize=False, random_state=0).fit(X, labels)
     scaled = [model._scale(X, ratio) for ratio in model.ratios_]
-    scores = np.column_stack([est.decision_function(data) for est, data in zip(model.estimators_, scaled)])
-    proba = np.column_stack([est.predict_proba(data)[:, 1] for est, data in zip(model.estimators_, scaled)])
+    scores = np.column_stack([est.decision_function(data) for est, data in zip(model.estimators_, scaled, strict=True)])
+    proba = np.column_stack([est.predict_proba(data)[:, 1]
+                             for est, data in zip(model.estimators_, scaled, strict=True)])
     if n_classes == 2:
         scores = scores[:, 0]
         proba = np.column_stack([1 - proba[:, 0], proba[:, 0]])

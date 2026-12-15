@@ -19,7 +19,7 @@ def test_cosine_decay_warms_up_then_decays_to_the_floor():
     # held at the floor past the planned steps
     assert factor(500) == pytest.approx(0.1)
     values = [factor(s) for s in range(10, 111)]
-    assert all(a >= b for a, b in zip(values, values[1:]))
+    assert all(a >= b for a, b in zip(values, values[1:], strict=False))
 
 
 def test_decay_schedules_return_the_floor_when_warmup_consumes_the_schedule():

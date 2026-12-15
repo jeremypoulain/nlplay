@@ -11,6 +11,9 @@ downloads. `scripts/` holds runnable training examples on IMDB, `tests/` the pyt
 - Full suite, on a machine with a CUDA GPU, ninja and the CUDA toolkit: `pytest -n 4`
 - One file or test: `pytest tests/test_trainer.py -k accumulation`
 - Lint, must pass: `ruff check nlplay tests scripts` (configuration in `pyproject.toml`)
+- Types, must pass: `pyright` (1.1.414, basic mode; the typed areas are `include` under `[tool.pyright]`). Code
+  in a typed area stays at zero errors, without blanket `# type: ignore`.
+- Coverage: CI fails below 85 % on the CPU subset: `pytest -m "not gpu and not native_build" --cov=nlplay`
 - Release check: `python -m build && twine check --strict dist/*` (needs `pip install build twine`).
 - Building the SRU kernels for an older GPU needs `CUDA_HOME` set to the toolkit and
   `TORCH_CUDA_ARCH_LIST` to its architecture, for example `6.1` for a GTX 1080.

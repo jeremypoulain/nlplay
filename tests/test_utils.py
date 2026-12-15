@@ -4,7 +4,7 @@ import pytest
 import requests
 
 from nlplay.utils.parlib import _combine_group_results, parallelApply
-from nlplay.utils.utils import df_optimize, download_from_url, postprocess_pretrained_vecs
+from nlplay.utils.utils import df_optimize, download_from_url, human_readable_size, postprocess_pretrained_vecs
 
 
 def test_parallel_apply_extra_args_and_keyword_verbosity():
@@ -228,3 +228,12 @@ def test_group_results_follow_the_iterated_keys_when_size_lists_more(by):
     # Scalar results take the same keys
     scalar = _combine_group_results(grouped, [group.sum() for _, group in observed], keys)
     assert scalar.tolist() == [1, 2] and len(scalar.index) == 2
+
+
+def test_human_readable_size_picks_the_largest_unit_and_stops_at_tib():
+    assert human_readable_size(0) == "0.00B"
+    assert human_readable_size(1023) == "1023.00B"
+    assert human_readable_size(1024) == "1.00KiB"
+    assert human_readable_size(3 * 1024**3, decimal_places=1) == "3.0GiB"
+    # Beyond the last unit the value stays in TiB instead of being divided once more.
+    assert human_readable_size(2 * 1024**5) == "2048.00TiB"

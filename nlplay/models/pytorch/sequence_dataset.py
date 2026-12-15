@@ -185,7 +185,8 @@ class SequenceDataset(Dataset):
         :param batch: list of (token ids, label).
         :returns: (token ids of shape (batch, longest sequence), labels), at least one position wide.
         """
-        sequences, labels = zip(*batch)
+        # strict=False: an item may carry extra trailing fields (e.g. a weight) that zip truncates, as before
+        sequences, labels = zip(*batch, strict=False)
         width = max(1, max(len(s) for s in sequences))
         x = torch.full((len(sequences), width), self.padding_idx, dtype=torch.long)
         for i, s in enumerate(sequences):
@@ -283,8 +284,9 @@ class PairSequenceDataset(Dataset):
         :param batch: list of ((premise ids, hypothesis ids), label).
         :returns: ((premise, hypothesis) padded token ids, labels).
         """
-        pairs, labels = zip(*batch)
-        premises, hypotheses = zip(*pairs)
+        # strict=False: an item (or pair) may carry extra trailing fields (e.g. a weight) that zip truncates
+        pairs, labels = zip(*batch, strict=False)
+        premises, hypotheses = zip(*pairs, strict=False)
         return (self._pad(premises), self._pad(hypotheses)), torch.stack(labels)
 
     def batch_sampler(self, batch_size: int, shuffle: bool) -> LengthBucketBatchSampler | None:

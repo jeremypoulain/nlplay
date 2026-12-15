@@ -388,7 +388,7 @@ class FastTextClassifier(ClassifierMixin, BaseEstimator):
             with tempfile.TemporaryDirectory() as folder:
                 path = Path(folder) / "train.txt"
                 with path.open("w", encoding="utf-8") as corpus:
-                    for text, index in zip(documents, indices):
+                    for text, index in zip(documents, indices, strict=True):
                         corpus.write(f"{self.label}{index} {text}\n")
                 model = self._train(path)
         else:
@@ -441,7 +441,7 @@ class FastTextClassifier(ClassifierMixin, BaseEstimator):
         """
         labels, probs = self._predict_native(X, k=-1)
         proba = np.zeros((len(labels), len(self.classes_)))
-        for row, (doc_labels, doc_probs) in enumerate(zip(labels, probs)):
+        for row, (doc_labels, doc_probs) in enumerate(zip(labels, probs, strict=True)):
             if doc_labels:
                 proba[row, [self._class_index[label] for label in doc_labels]] = doc_probs
             elif len(self.classes_):

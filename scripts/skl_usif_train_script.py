@@ -55,7 +55,7 @@ if __name__ == "__main__":
 
     start_time = time.time()
     words, vectors = read_word_vectors(pretrained_vec)
-    word_vectors = dict(zip(words, vectors))
+    word_vectors = dict(zip(words, vectors, strict=True))
     logging.info(
         "{} word vectors loaded - Time elapsed: {}".format(
             len(word_vectors), get_elapsed_time(start_time)

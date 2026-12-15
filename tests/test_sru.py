@@ -196,7 +196,7 @@ def test_sru_cuda_reads_reduced_precision_u_like_its_float_cast(bidirectional, c
     torch.testing.assert_close(h, cast_h, atol=0, rtol=0)
     torch.testing.assert_close(c, cast_c, atol=0, rtol=0)
     assert grads[0].dtype == dtype
-    for grad, cast_grad in zip(grads, cast_grads):
+    for grad, cast_grad in zip(grads, cast_grads, strict=True):
         if cast_grad is None:
             assert grad is None
         else:
@@ -409,7 +409,7 @@ def test_sru_cuda_matches_cpu_forward_and_backward(
     torch.testing.assert_close(cuda_c.cpu(), cpu_c)
     torch.testing.assert_close(cuda_input.grad.cpu(), cpu_input.grad)
     torch.testing.assert_close(cuda_c0.grad.cpu(), cpu_c0.grad)
-    for cpu_parameter, cuda_parameter in zip(cpu_cell.parameters(), cuda_cell.parameters()):
+    for cpu_parameter, cuda_parameter in zip(cpu_cell.parameters(), cuda_cell.parameters(), strict=True):
         torch.testing.assert_close(cuda_parameter.grad.cpu(), cpu_parameter.grad)
 
 
@@ -485,7 +485,7 @@ def test_sru_cuda_reduced_precision_matches_float(bidirectional, dtype, atol, rt
     torch.testing.assert_close(low_h.float(), float_h, atol=atol, rtol=rtol)
     torch.testing.assert_close(low_c.float(), float_c, atol=atol, rtol=rtol)
     torch.testing.assert_close(low_input.grad.float(), float_input.grad, atol=atol / 10, rtol=2 * rtol)
-    for float_parameter, low_parameter in zip(float_cell.parameters(), low_cell.parameters()):
+    for float_parameter, low_parameter in zip(float_cell.parameters(), low_cell.parameters(), strict=True):
         torch.testing.assert_close(
             low_parameter.grad.float(), float_parameter.grad, atol=atol / 10, rtol=2 * rtol
         )
@@ -615,7 +615,8 @@ def test_srupp_cuda_matches_cpu(bidirectional, attention_every_n_layers):
     torch.nn.functional.cross_entropy(cpu_out, y).backward()
     torch.nn.functional.cross_entropy(cuda_out, y.cuda()).backward()
     torch.testing.assert_close(cuda_out.cpu(), cpu_out)
-    for (name, cpu_parameter), cuda_parameter in zip(cpu_model.named_parameters(), cuda_model.parameters()):
+    for (name, cpu_parameter), cuda_parameter in zip(cpu_model.named_parameters(),
+                                                      cuda_model.parameters(), strict=True):
         assert (cpu_parameter.grad is None) == (cuda_parameter.grad is None), name
         if cpu_parameter.grad is not None:
             torch.testing.assert_close(cuda_parameter.grad.cpu(), cpu_parameter.grad, msg=name)
@@ -765,7 +766,7 @@ def test_sru_python_path_ignores_nonfinite_padded_inputs(monkeypatch, custom, k)
     (h, c, grads), (expected_h, expected_c, expected_grads) = runs
     torch.testing.assert_close(h, expected_h)
     torch.testing.assert_close(c, expected_c)
-    for grad, expected_grad in zip(grads, expected_grads):
+    for grad, expected_grad in zip(grads, expected_grads, strict=True):
         torch.testing.assert_close(grad, expected_grad)
     assert (grads[0][args[11]] == 0).all()  # no gradient flows into the padded projections
 
@@ -903,7 +904,7 @@ def test_sru_cuda_fallback_matches_the_kernel(monkeypatch, model_cls):
     fallback_logits, fallback_grads = run()
     torch.testing.assert_close(fallback_logits, kernel_logits)
     assert len(fallback_grads) == len(kernel_grads)
-    for fallback_grad, kernel_grad in zip(fallback_grads, kernel_grads):
+    for fallback_grad, kernel_grad in zip(fallback_grads, kernel_grads, strict=True):
         torch.testing.assert_close(fallback_grad, kernel_grad)
 
 

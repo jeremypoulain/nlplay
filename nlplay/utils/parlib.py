@@ -74,7 +74,7 @@ def _combine_group_results(data, results: list, keys: list):
     first = results[0]
 
     if isinstance(first, (pd.DataFrame, pd.Series)) and all(type(r) is type(first) for r in results):
-        is_transform = all(r.index.equals(g.index) for r, (_, g) in zip(results, data))
+        is_transform = all(r.index.equals(g.index) for r, (_, g) in zip(results, data, strict=False))
         # Series aggregates of a DataFrameGroupBy stack into one row per group only when every
         # returned Series shares the same index; with differing indexes pandas concatenates them
         # into a Series, and a SeriesGroupBy concatenates Series results in all cases.

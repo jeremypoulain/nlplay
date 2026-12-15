@@ -375,9 +375,9 @@ def plot_reliability_diagram(results: dict | list, labels=None, ax=None, show=Fa
                 label="perfect calibration")
         ax.text(0.03, 0.06, "perfect calibration", rotation=45, rotation_mode="anchor", fontsize=9,
                 color=INK_SECONDARY, transform_rotates_text=True)
-        for i, (res, label) in enumerate(zip(results, labels)):
+        for i, (res, label) in enumerate(zip(results, labels, strict=False)):
             color = SERIES_COLORS[i % len(SERIES_COLORS)]
-            conf, acc, count = (np.array(v) for v in zip(*res["bins"])) if res["bins"] else ([], [], [])
+            conf, acc, count = (np.array(v) for v in zip(*res["bins"], strict=True)) if res["bins"] else ([], [], [])
             text = "ECE {:.4f}".format(res["ece"])
             ax.plot(conf, acc, color=color, label="{} ({})".format(label, text) if label else text)
             share = np.asarray(count, dtype=float) / max(sum(count), 1)
@@ -401,9 +401,9 @@ def plot_reliability_diagram(results: dict | list, labels=None, ax=None, show=Fa
         ax.set_title("Reliability diagram", pad=30)
         # Above the plot: inside it, the legend would cover bins of underconfident models
         handles, names = ax.get_legend_handles_labels()
-        series = [(h, n) for h, n in zip(handles, names) if n != "perfect calibration"]
+        series = [(h, n) for h, n in zip(handles, names, strict=True) if n != "perfect calibration"]
         if series:
-            ax.legend(*zip(*series), loc="lower left", bbox_to_anchor=(0, 1.0), ncol=2, borderaxespad=0.2,
+            ax.legend(*zip(*series, strict=True), loc="lower left", bbox_to_anchor=(0, 1.0), ncol=2, borderaxespad=0.2,
                       handlelength=1.5, columnspacing=1.2)
         if hist_ax is not None:
             hist_ax.set_xlabel("Confidence")

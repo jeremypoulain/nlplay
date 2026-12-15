@@ -1,3 +1,4 @@
+import inspect
 import warnings
 
 import numpy as np
@@ -39,6 +40,25 @@ def test_textcnn_variable_length_and_validation():
     # A ValueError, not an assert that python -O would remove
     with pytest.raises(ValueError):
         TextCNN(12, 2, filters=[2, 3], kernel_sizes=[4])
+
+
+def test_textcnn_and_leam_defaults_are_not_shared_mutable_lists():
+    first = TextCNN(12, 2, embedding_dim=4)
+    second = TextCNN(12, 2, embedding_dim=4)
+    assert first.filters == [2, 3, 4] and isinstance(first.filters, list)
+    assert first.kernel_sizes == [50, 50, 50] and isinstance(first.kernel_sizes, list)
+    first.filters.append(99)
+    first.kernel_sizes.append(99)
+    assert second.filters == [2, 3, 4] and second.kernel_sizes == [50, 50, 50]
+    leam = LEAM(3, 12, 8)
+    assert leam.hidden_sizes == [8, 25, 3]
+    assert any(isinstance(module, torch.nn.Dropout) and module.p == 0.5 for module in leam.module_list)
+    for cls, params in (
+        (TextCNN, ("filters", "kernel_sizes")),
+        (LEAM, ("fc_hidden_sizes", "fc_activation_functions", "fc_dropouts")),
+    ):
+        signature = inspect.signature(cls.__init__)
+        assert all(signature.parameters[name].default is None for name in params)
 
 
 @pytest.mark.parametrize("build", [

@@ -36,12 +36,19 @@ def test_features_match_featurizer(csv_files):
     featurizer = FastTextFeaturizer(word_ngrams=2, bucket=1000).fit(TEXTS)
     assert isinstance(train_ds, FastTextDataset) and isinstance(val_ds, FastTextDataset)
     assert ds.num_features == featurizer.num_features == train_ds.padding_idx
-    for got, expected in zip(train_ds.features, featurizer.transform(TEXTS)):
+    for got, expected in zip(train_ds.features, featurizer.transform(TEXTS), strict=True):
         assert np.array_equal(got, expected)
-    for got, expected in zip(val_ds.features, featurizer.transform(TEXTS[4:8])):
+    for got, expected in zip(val_ds.features, featurizer.transform(TEXTS[4:8]), strict=True):
         assert np.array_equal(got, expected)
     assert train_ds.labels.tolist() == LABELS
     assert ds.num_classes == 2 and ds.class_counts == [5, 5]
+
+
+def test_collate_truncates_extra_trailing_fields_of_longer_items_as_before():
+    dataset = FastTextDataset([np.array([1, 2]), np.array([3])], [0, 1], padding_idx=0)
+    expected = dataset.collate_fn([dataset[0], dataset[1]])
+    x, y = dataset.collate_fn([dataset[0], (*dataset[1], 99)])
+    assert x.tolist() == expected[0].tolist() and y.tolist() == expected[1].tolist()
 
 
 def test_tokenize_stops_at_the_first_eos_or_newline():
@@ -115,7 +122,7 @@ def test_refit_without_pretrained_vectors_forgets_the_previous_fit(csv_files, tm
     fresh_train = fresh.from_csv(csv_files["train"], word_ngrams=1, bucket=1000).train
     assert ds.featurizer.word2id_ == fresh.featurizer.word2id_
     assert ds.num_features == fresh.num_features
-    for got, expected in zip(train_ds.features, fresh_train.features):
+    for got, expected in zip(train_ds.features, fresh_train.features, strict=True):
         assert np.array_equal(got, expected)
 
     # Giving a file again loads it again

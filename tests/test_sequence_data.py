@@ -12,6 +12,7 @@ from nlplay.features.sequence_encoders import ByteBPEEncoder, WordEncoder
 from nlplay.models.pytorch.classifiers.dan import DAN2L
 from nlplay.models.pytorch.sequence_dataset import (
     LengthBucketBatchSampler,
+    PairSequenceDataset,
     SequenceDataset,
     SequenceDatasetGenerator,
 )
@@ -78,8 +79,10 @@ def test_byte_bpe_encoder(tmp_path):
 
     encoder.save(str(tmp_path / "tokenizer.json"))
     loaded = ByteBPEEncoder.load(str(tmp_path / "tokenizer.json"))
-    assert all(np.array_equal(a, b) for a, b in zip(loaded.encode(TEXTS[:6]), ids))
-    assert all(np.array_equal(a, b) for a, b in zip(loaded.encode(["<pad>", "hello <pad> world"]), literal))
+    # ids holds two extra encodings after the first six, asserted above; compare those six only
+    assert all(np.array_equal(a, b) for a, b in zip(loaded.encode(TEXTS[:6]), ids[:6], strict=True))
+    assert all(np.array_equal(a, b)
+               for a, b in zip(loaded.encode(["<pad>", "hello <pad> world"]), literal, strict=True))
     assert "<pad>" in loaded.decode(literal[1])
 
     # A tokenizer file saved with <pad> registered as a special added token loads the same way.
@@ -91,7 +94,8 @@ def test_byte_bpe_encoder(tmp_path):
     ]
     path.write_text(json.dumps(data), encoding="utf8")
     reloaded = ByteBPEEncoder.load(str(path))
-    assert all(np.array_equal(a, b) for a, b in zip(reloaded.encode(["<pad>", "hello <pad> world"]), literal))
+    assert all(np.array_equal(a, b)
+               for a, b in zip(reloaded.encode(["<pad>", "hello <pad> world"]), literal, strict=True))
     # training is deterministic
     again = ByteBPEEncoder(vocab_size=300, min_frequency=2).fit(TEXTS)
     assert again.vocab == encoder.vocab
@@ -120,6 +124,23 @@ def test_sequence_dataset_collate(padding, expected):
     assert y.tolist() == [0, 1, 2]
     # a batch of empty texts is still one position wide
     assert ds.collate_fn([ds[2]])[0].shape == (1, 1)
+
+
+def test_collate_truncates_extra_trailing_fields_of_longer_items_as_before():
+    # Items carrying an extra trailing field (e.g. a weight) on some items only: zip truncated
+    # to the shortest item, and the collate ignored the extra field of the longer items.
+    ds = SequenceDataset(arrays([1, 2, 3], [4]), [0, 1])
+    expected = ds.collate_fn([ds[0], ds[1]])
+    x, y = ds.collate_fn([ds[0], (*ds[1], 99)])
+    assert torch.equal(x, expected[0]) and torch.equal(y, expected[1])
+
+    pair_ds = PairSequenceDataset(arrays([1, 2], [3]), arrays([4], [5, 6]), [0, 1])
+    expected = pair_ds.collate_fn([pair_ds[0], pair_ds[1]])
+    # extra field on the item and on the pair of the other item
+    pair_with_extra = (pair_ds[1][0][0], pair_ds[1][0][1], 7)
+    (premise, hypothesis), labels = pair_ds.collate_fn([(*pair_ds[0], 99), (pair_with_extra, pair_ds[1][1])])
+    assert torch.equal(premise, expected[0][0]) and torch.equal(hypothesis, expected[0][1])
+    assert torch.equal(labels, expected[1])
 
 
 def test_sequence_dataset_invalid_arguments():

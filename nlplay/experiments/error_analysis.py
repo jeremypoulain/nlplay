@@ -379,12 +379,12 @@ def confused_pairs(table: pd.DataFrame, top_k: int | None = 10, normalize: bool 
     has_names = "label_name" in table.columns or "pred_name" in table.columns
     names = {}
     if "label_name" in table.columns:
-        names.update(dict(zip(labels, table["label_name"].tolist())))
+        names.update(dict(zip(labels, table["label_name"].tolist(), strict=True)))
     if "pred_name" in table.columns:
-        for klass, name in zip(preds, table["pred_name"].tolist()):
+        for klass, name in zip(preds, table["pred_name"].tolist(), strict=True):
             names.setdefault(klass, name)
     supports = Counter(labels)
-    pair_counts = Counter(zip(labels, preds))
+    pair_counts = Counter(zip(labels, preds, strict=True))
 
     rows = []
     for i, class_a in enumerate(classes):
@@ -634,7 +634,7 @@ def overlapping_classes(
         raise ValueError(f"labels must contain every class 0..{n_classes - 1} for overlapping classes, missing {missing}")
     if class_names is None and "label_name" in table.columns:
         names = {}
-        for label, name in zip(table["label"].tolist(), table["label_name"].tolist()):
+        for label, name in zip(table["label"].tolist(), table["label_name"].tolist(), strict=True):
             names.setdefault(label, name)
         if all(klass in names for klass in range(n_classes)):
             class_names = [names[klass] for klass in range(n_classes)]

@@ -21,7 +21,7 @@ def test_every_export_resolves_to_its_module_object(package):
         value = getattr(module, name)
         assert getattr(importlib.import_module(value.__module__), name) is value
     with pytest.raises(AttributeError, match="no attribute"):
-        getattr(module, "NotExported")
+        _ = module.NotExported
 
 
 def test_importing_the_packages_does_not_import_their_modules():

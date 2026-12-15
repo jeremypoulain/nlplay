@@ -263,7 +263,7 @@ if __name__ == "__main__":
         for model_name, make_model in models.items():
             if model_name not in selected:
                 continue
-            def build():
+            def build(make_model=make_model, encoder=encoder, vecs=vecs, train_ds=train_ds):
                 model = make_model(encoder.vocab_size, num_classes, vecs)
                 # about one step per batch_size samples, the schedule holds its floor if an epoch runs a few more
                 total_steps = num_epochs * math.ceil(len(train_ds) / batch_size)

@@ -114,14 +114,14 @@ class Lookahead(torch.optim.Optimizer):
         # The model may move (e.g. .to("cuda") or .double()) after the wrapper is built
         self.slow_weights = [
             slow if (slow.device, slow.dtype) == (fast.device, fast.dtype) else slow.to(fast.device, fast.dtype)
-            for fast, slow in zip(self._params(), self.slow_weights)
+            for fast, slow in zip(self._params(), self.slow_weights, strict=True)
         ]
 
     @torch.no_grad()
     def sync_lookahead(self):
         """Move the slow weights towards the fast ones and restart the fast weights from them."""
         self._align_slow_weights()
-        for fast, slow in zip(self._params(), self.slow_weights):
+        for fast, slow in zip(self._params(), self.slow_weights, strict=True):
             slow.add_(fast.detach() - slow, alpha=self.alpha)
             fast.copy_(slow)
 
@@ -166,7 +166,7 @@ class Lookahead(torch.optim.Optimizer):
         self.base_optimizer.load_state_dict(state_dict["base"])
         self._align_slow_weights()
         with torch.no_grad():
-            for slow, saved in zip(self.slow_weights, state_dict["slow_weights"]):
+            for slow, saved in zip(self.slow_weights, state_dict["slow_weights"], strict=True):
                 slow.copy_(saved)
         self.step_count = state_dict["step_count"]
         self.alpha = alpha

@@ -27,7 +27,7 @@ def test_encoding_keeps_every_vocabulary_term(preprocess_func, stop_words, ngram
     sequences = vectorizer.fit_transform(texts)
     analyzer = vectorizer.vectorizer.build_analyzer()
     cleaned = [preprocess_func(t) for t in texts] if preprocess_func else texts
-    for text, ids in zip(cleaned, sequences):
+    for text, ids in zip(cleaned, sequences, strict=True):
         # every term the CountVectorizer counted, no more, whatever the tokenizer, case and n-grams
         assert Counter(vectorizer.index2w[i] for i in ids) == Counter(analyzer(text))
 

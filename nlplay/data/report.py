@@ -283,7 +283,7 @@ def dataset_report(
         text_counter: Counter = Counter()
         first_label_by_text: dict[str, Any] = {}
         conflicting_texts: set[str] = set()
-        for text_value, label in zip(texts, labels):
+        for text_value, label in zip(texts, labels, strict=True):
             missing = _is_missing(text_value)
             text = "" if missing else str(text_value)
             if missing:

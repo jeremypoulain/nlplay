@@ -124,7 +124,7 @@ class NBSVM(ClassifierMixin, BaseEstimator):
                     (y_idx == k).astype(int),
                     None if sample_weight is None else weights,
                 )
-                for k, r in zip(positives, staged_ratios)
+                for k, r in zip(positives, staged_ratios, strict=True)
             )
             coef, intercept = self._fold_parameters(estimators, staged_ratios)
             n_iter = max(est.n_iter_ for est in estimators)

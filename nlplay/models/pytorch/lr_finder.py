@@ -93,7 +93,8 @@ def set_learning_rate(optimizer, lr: float, scheduler=None) -> None:
     """
     schedulers = [] if scheduler is None else [s for s in getattr(scheduler, "schedulers", [scheduler])
                                                 if hasattr(s, "base_lrs")]
-    scheduled_peaks = {id(g): base for s in schedulers for g, base in zip(s.optimizer.param_groups, s.base_lrs)}
+    scheduled_peaks = {id(g): base for s in schedulers
+                       for g, base in zip(s.optimizer.param_groups, s.base_lrs, strict=False)}
     peaks = {scheduled_peaks.get(id(g), g["lr"]) for g in optimizer.param_groups if scheduled_peaks.get(id(g), g["lr"])}
     if len(peaks) > 1:
         logger.warning("set_learning_rate replaces the distinct peak learning rates %s of the parameter groups by "
@@ -107,7 +108,7 @@ def set_learning_rate(optimizer, lr: float, scheduler=None) -> None:
                 # would leave the old peak in place: scale every bound by lr / old peak instead.
                 one_cycle = isinstance(s, torch.optim.lr_scheduler.OneCycleLR)
                 new_base_lrs = []
-                for group, base_lr in zip(s.optimizer.param_groups, s.base_lrs):
+                for group, base_lr in zip(s.optimizer.param_groups, s.base_lrs, strict=False):
                     if one_cycle and group.get("max_lr"):
                         scale = lr / group["max_lr"]
                         group["lr"] = group["lr"] * scale
@@ -230,12 +231,12 @@ class LRFinder(object):
         except Exception as exc:
             if error is None:
                 error = exc
-        for group, initial in zip(self.optimizer.param_groups, self._initial_groups):
+        for group, initial in zip(self.optimizer.param_groups, self._initial_groups, strict=False):
             group.update(initial)
         self.model.to(self.model_device)
         for module, training in self._module_modes:
             module.training = training
-        for parameter, gradient in zip(self.model.parameters(), self._grads):
+        for parameter, gradient in zip(self.model.parameters(), self._grads, strict=False):
             parameter.grad = gradient.clone() if gradient is not None else None
         py_state, np_state, torch_state, cuda_states = self._rng_states
         random.setstate(py_state)

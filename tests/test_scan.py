@@ -10,7 +10,7 @@ def naive_scan(a, b, h0=None):
     """h_t = a_t * h_{t-1} + b_t written for one sequence at a time, over its real tokens only."""
     h = torch.zeros_like(b[0]) if h0 is None else h0
     out = []
-    for a_t, b_t in zip(a, b):
+    for a_t, b_t in zip(a, b, strict=True):
         h = a_t * h + b_t
         out.append(h)
     return torch.stack(out)
@@ -85,9 +85,9 @@ def test_log_scan_matches_sequential(device, reverse, gates):
     grad = torch.randn_like(h)
     h.backward(grad)
     expected.backward(grad)
-    for x, y, name in zip(inputs, ref, "a b h0".split()):
+    for x, y, name in zip(inputs, ref, "a b h0".split(), strict=True):
         assert torch.isfinite(x.grad).all(), name
-        torch.testing.assert_close(x.grad, y.grad, msg=lambda m: f"{name}: {m}")
+        torch.testing.assert_close(x.grad, y.grad, msg=lambda m, name=name: f"{name}: {m}")
 
 
 @pytest.mark.parametrize("device", devices)
@@ -108,8 +108,8 @@ def test_nonnegative_log_scan_matches_sequential(device, reverse):
     grad = torch.randn_like(h)
     h.backward(grad)
     expected.backward(grad)
-    for x, y, name in zip(inputs, ref, "a b h0".split()):
-        torch.testing.assert_close(x.grad, y.grad, msg=lambda m: f"{name}: {m}")
+    for x, y, name in zip(inputs, ref, "a b h0".split(), strict=True):
+        torch.testing.assert_close(x.grad, y.grad, msg=lambda m, name=name: f"{name}: {m}")
 
 
 def test_nonnegative_scan_keeps_a_signed_initial_state():

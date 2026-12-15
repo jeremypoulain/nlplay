@@ -18,7 +18,7 @@ def _loguniform(min_val, max_val, n=5):
     out = []
     _min = math.log2(float(min_val))
     _max = math.log2(float(max_val))
-    for i in range(n):
+    for _ in range(n):
         out.append(2 ** random.uniform(_min, _max))
     return out
 
@@ -67,7 +67,9 @@ def _write_stream(response: requests.Response, destination, mode: str, total, in
                 pbar.update(len(chunk))
 
 
-def download_file_from_google_drive(file_id: str, destination: str, file_size: int | None = None, timeout: float = 60):
+def download_file_from_google_drive(
+    file_id: str, destination: str | Path, file_size: int | None = None, timeout: float = 60
+):
     """
     Download a publicly shared Google Drive file, including large files behind the virus scan warning.
     :param file_id: Google Drive file id.
@@ -189,8 +191,8 @@ def get_elapsed_time(start_time: float):
 
 
 def human_readable_size(size: int, decimal_places=2):
-    for unit in ["B", "KiB", "MiB", "GiB", "TiB"]:
-        if size < 1024.0:
+    for unit in ("B", "KiB", "MiB", "GiB", "TiB"):
+        if size < 1024.0 or unit == "TiB":
             break
         size /= 1024.0
     return f"{size:.{decimal_places}f}{unit}"
@@ -290,5 +292,5 @@ def postprocess_pretrained_vecs(
     with open(out_vec_filepath, "w", encoding="utf-8") as file:
         if header:
             file.write(f"{len(words)} {dim}\n")
-        for word, vec in zip(words, embs):
+        for word, vec in zip(words, embs, strict=True):
             file.write(word + " " + " ".join(f"{x:.7g}" for x in vec) + "\n")
