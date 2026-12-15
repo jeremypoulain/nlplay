@@ -832,6 +832,7 @@ def test_cache_manager_size_and_clear(tmp_path):
     assert size.set_index("entry")["files"].to_dict() == {"IMDB": 1, "GLOVE": 2, "preprocessed/IMDB": 1}
     assert size["entry"][0] == "IMDB"
     assert len(cm.size(detailed=True)) == 4
+    assert "preprocessed/IMDB/train.abc.csv" in cm.size(detailed=True)["entry"].tolist()
 
     assert cm.clear("GLOVE/*.npy", dry_run=True) == [str(tmp_path / "GLOVE" / "glove.npy")]
     assert os.path.exists(tmp_path / "GLOVE" / "glove.npy")
@@ -891,7 +892,8 @@ def test_downloads_are_checked_against_their_sha256(tmp_path, monkeypatch, match
     manager.cfg["pretrained_vectors"][WV.FASTTEXT_SIMPLEWIKI_300.value]["sha256"] = expected
 
     def download(url, destination):
-        destination.write_text(content, encoding="utf8")
+        # Bytes: a text-mode write turns the newline into \r\n on Windows and changes the hash
+        destination.write_bytes(content.encode())
         return len(content)
 
     monkeypatch.setattr("nlplay.data.cache.download_from_url", download)

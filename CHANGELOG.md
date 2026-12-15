@@ -3,6 +3,17 @@
 All notable changes to nlplay are documented here, following
 [Keep a Changelog](https://keepachangelog.com/) and semantic versioning.
 
+## [0.1.1] - Unreleased
+
+### Fixed
+
+- `CacheManager.size()` names nested entries with `/` on every OS (`preprocessed/IMDB`), as on Linux, instead
+  of the Windows separator.
+
+### CI
+
+- The CPU test suite also runs on Windows (`test-windows` job).
+
 ## [0.1.0] - 2026-12-15
 
 First public release on PyPI, as `nlplay-ml` (`pip install nlplay-ml`, `import nlplay`): the name `nlplay` is
