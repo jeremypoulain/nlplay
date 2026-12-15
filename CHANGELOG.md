@@ -3,7 +3,7 @@
 All notable changes to nlplay are documented here, following
 [Keep a Changelog](https://keepachangelog.com/) and semantic versioning.
 
-## [0.1.1] - Unreleased
+## [0.1.1] - 2026-12-15
 
 ### Fixed
 
@@ -58,6 +58,12 @@ All notable changes to nlplay are documented here, following
 - The Python 3.12 Linux job gates the CPU suite on line coverage (`--cov-fail-under=85`).
 - Pyright 1.1.414 in basic mode checks `nlplay/data` and `nlplay/models/pytorch/trainer.py` on the Python 3.12
   Linux job.
+
+### Documentation
+
+- Code of conduct, issue templates (bug report, feature request) and a pull request template.
+- The training scripts' reference results were rerun on the current defaults; each script's closing comment
+  gives the new result and the hardware it was measured on.
 
 ## [0.1.0] - 2026-12-15
 
