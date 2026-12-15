@@ -8,6 +8,7 @@ from scipy.sparse import csr_matrix
 from sklearn.model_selection import train_test_split
 
 from nlplay.data.partitions import Partitions
+from nlplay.features.text_cleaner import kimyoon_text_cleaner
 from nlplay.models.pytorch.classifiers.exam import (
     EXAM,
     EXAMTextPredictor,
@@ -445,7 +446,6 @@ def test_sparse_csr_generator_batches_sparse_rows_for_the_linear_model(tmp_path)
 
 
 def test_ds_generator_punctuation_tokenizer_matches_between_cache_paths(tmp_path):
-    from nlplay.features.text_cleaner import kimyoon_text_cleaner
 
     raw_texts = ["I can't! Good film.", "I can go. Bad film!"] * 6
     labels = [1, 0] * 6
@@ -481,7 +481,6 @@ def test_ds_generator_punctuation_tokenizer_matches_between_cache_paths(tmp_path
 
 
 def test_exam_checkpoint_records_the_punctuation_tokenizer_choice(tmp_path):
-    from nlplay.features.text_cleaner import kimyoon_text_cleaner
 
     train_csv = tmp_path / "train.csv"
     pd.DataFrame({"text": ["I can't! Good film.", "I can go. Bad film!"] * 6,
