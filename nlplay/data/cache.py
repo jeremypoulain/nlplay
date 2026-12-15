@@ -1963,22 +1963,26 @@ def _convert_word_vectors(vec_file, npy_file, vocab_file, meta_file, source, chu
             n_rows += 1
 
     tmp_npy = "{}.tmp{}.npy".format(os.path.splitext(npy_file)[0], os.getpid())
-    vectors = np.lib.format.open_memmap(tmp_npy, mode="w+", dtype=np.float32, shape=(n_rows, dim))
+    # flush() reads the mapping through this closure variable and binds no reference of its own:
+    # a traceback raised inside flush() keeps its frame alive, and a local or argument there
+    # would keep the file mapped after the `vectors = None` below, which Windows refuses to delete.
+    # Any, because the closure variable becomes None in the finally block.
+    vectors: Any = np.lib.format.open_memmap(tmp_npy, mode="w+", dtype=np.float32, shape=(n_rows, dim))
     words, total, total_sq = [], 0.0, 0.0
     lines = enumerate(_read_vec_lines(vec_file), start=1)
     if has_header:
         next(lines)
 
-    def flush(out, chunk_words, tails):
+    def flush(chunk_words, tails):
         nonlocal total, total_sq
         values = np.fromstring(" ".join(tails), dtype=np.float32, sep=" ").reshape(-1, dim)
-        if len(words) + len(values) > out.shape[0]:
+        if len(words) + len(values) > vectors.shape[0]:
             # Same guard as the in-memory loader: the file gained rows between the
             # physical-line counting pass and this parsing pass.
             raise ValueError(
-                "{} changed while reading: counted {} rows but parsed more".format(vec_file, out.shape[0])
+                "{} changed while reading: counted {} rows but parsed more".format(vec_file, vectors.shape[0])
             )
-        out[len(words) : len(words) + len(values)] = values
+        vectors[len(words) : len(words) + len(values)] = values
         words.extend(chunk_words)
         values = values.astype(np.float64)
         total += values.sum()
@@ -1998,10 +2002,10 @@ def _convert_word_vectors(vec_file, npy_file, vocab_file, meta_file, source, chu
             chunk_words.append(parts[0])
             tails.append(parts[1] if dim == 1 else " ".join(parts[1:]))
             if len(chunk_words) == chunk_size:
-                flush(vectors, chunk_words, tails)
+                flush(chunk_words, tails)
                 chunk_words, tails = [], []
         if chunk_words:
-            flush(vectors, chunk_words, tails)
+            flush(chunk_words, tails)
         vectors.flush()
         if len(words) < n_rows:
             np.save(npy_file, vectors[: len(words)])
