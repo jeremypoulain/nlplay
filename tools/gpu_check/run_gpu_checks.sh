@@ -160,7 +160,15 @@ cap = torch.cuda.get_device_capability()
 arch = f"sm_{cap[0]}{cap[1]}"
 print("device", torch.cuda.get_device_name(), "capability", cap, "arch list", torch.cuda.get_arch_list())
 print("bf16 native", torch.cuda.is_bf16_supported(including_emulation=False))
-assert arch in torch.cuda.get_arch_list() or f"compute_{cap[0]}{cap[1]}" in torch.cuda.get_arch_list(), \
+# Kernels built for sm_XY run on any later GPU of the same major version (sm_60 on a GTX 1080, sm_61), and
+# PTX (compute_XY) is compiled at load time for any later GPU
+def usable(entry):
+    kind, _, digits = entry.partition("_")
+    major, minor = int(digits[:-1]), int(digits[-1])
+    if kind == "sm":
+        return major == cap[0] and minor <= cap[1]
+    return (major, minor) <= cap
+assert any(usable(entry) for entry in torch.cuda.get_arch_list()), \
     f"this PyTorch build has no kernels for {arch}: pick a newer --torch-index"
 # TF32 and bf16 matrix products agree with float32 within their precision
 a, b = torch.randn(2048, 2048, device="cuda"), torch.randn(2048, 2048, device="cuda")
