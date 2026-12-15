@@ -14,6 +14,7 @@ import numbers
 import os
 import re
 import shutil
+import sys
 import tarfile
 import time
 import types
@@ -774,6 +775,10 @@ def _callable_extras_text(base, extras, value, _seen, _depth):
     parts = []
     try:
         for label, extra in extras:
+            # Extras are synthetic wrappers (closure=, args=, self=, ...), not a dataclass
+            # field, so they keep the shared spelling: _repr_spelling of an enclosing field
+            # must not leak in here and move keys that were already computed this way. A
+            # dataclass among the extras re-establishes its own field spelling regardless.
             text = _stable_config_repr(extra, seen, _depth + 1)
             if text is None:
                 return None
@@ -814,6 +819,28 @@ def _type_is_python_defined(cls):
         return True
     except Exception:
         return False
+
+
+def _class_is_factory_defined(cls):
+    """
+    Whether a class's qualified name alone may not identify it: it was defined inside a
+    function (``<locals>`` in the qualname), or it is not reachable from its module under
+    that qualname, as for a class built by ``type(...)`` or ``namedtuple(...)`` inside a
+    factory, whose methods and class attributes its name does not show. A class reachable
+    from its module under its qualname is identified by that name, as before.
+    """
+    qualname = getattr(cls, "__qualname__", "")
+    if "<" in qualname:
+        return True
+    try:
+        target = sys.modules.get(getattr(cls, "__module__", None))
+        if target is None:
+            return True
+        for part in qualname.split("."):
+            target = vars(target)[part]
+    except Exception:
+        return True
+    return target is not cls
 
 
 def _factory_class_parts(cls, _seen, _depth, all_methods=False):
@@ -924,7 +951,11 @@ def _dataclass_config_repr(value, _seen, _depth):
         covered = set()
         for field in dataclasses.fields(value):
             covered.add(field.name)
-            text = _stable_config_repr(getattr(value, field.name), set(_seen), _depth + 1)
+            # Field values keep the spelling of the generated repr (singleton-tuple comma, plain
+            # set spelling, empty set/frozenset) that the 0.1.0 key used, or existing caches miss.
+            text = _stable_config_repr(
+                getattr(value, field.name), set(_seen), _depth + 1, _repr_spelling=True
+            )
             if text is None:
                 return None
             parts.append(f"{field.name}={text}")
@@ -933,6 +964,7 @@ def _dataclass_config_repr(value, _seen, _depth):
             for key, item in state.items():
                 if key in covered:
                     continue
+                # Extra state is not in the generated repr, so it keeps the shared spelling.
                 text = _stable_config_repr(item, set(_seen), _depth + 1)
                 if text is None:
                     return None
@@ -948,7 +980,7 @@ def _dataclass_config_repr(value, _seen, _depth):
         # A factory-defined dataclass's methods and class attributes may close over the factory
         # instead of reading fields; a module-level one with custom methods or ClassVars is
         # likewise more than its fields. A plain module-level dataclass renders as its repr did.
-        factory = "<" in type(value).__qualname__
+        factory = _class_is_factory_defined(type(value))
         if factory or _dataclass_has_custom_behaviour(type(value)):
             behaviour_parts = _factory_class_parts(
                 type(value), set(_seen), _depth, all_methods=not factory
@@ -991,6 +1023,8 @@ def _object_config_repr(value, _seen, _depth):
         return None
     parts = []
     try:
+        # The dict=/slots= wrappers are synthetic, not a dataclass field, so the state they
+        # hold keeps the shared spelling (see _callable_extras_text).
         if state is not None:
             text = _stable_config_repr(state, set(_seen), _depth + 1)
             if text is None:
@@ -1005,7 +1039,7 @@ def _object_config_repr(value, _seen, _depth):
         return None
     if not parts:
         parts.append("slots={}")
-    if "<" in type(value).__qualname__:
+    if _class_is_factory_defined(type(value)):
         # A class defined inside a factory: its methods may close over the factory's variables
         # and its methods may read data class attributes instead of instance state (two
         # instances with equal state can then clean differently), so both are identified too.
@@ -1017,7 +1051,7 @@ def _object_config_repr(value, _seen, _depth):
     return f"{type(value).__module__}.{type(value).__qualname__}({', '.join(parts)})"
 
 
-def _stable_config_repr(value, _seen=None, _depth=0):
+def _stable_config_repr(value, _seen=None, _depth=0, _repr_spelling=False):
     """
     Repr of a cleaner configuration value that is stable across calls and processes, or None when
     the value cannot be identified that way (a cycle, nesting too deep, an empty closure cell, or
@@ -1028,7 +1062,10 @@ def _stable_config_repr(value, _seen=None, _depth=0):
     masquerade as a different configuration. Plain built-ins render exactly as their repr, as
     before; dataclasses render all their fields and other objects the state in their
     ``__dict__``/``__slots__``, and any other object type is not identified by its repr at all,
-    however harmless that repr looks.
+    however harmless that repr looks. ``_repr_spelling`` is set only for dataclass field values,
+    whose exact containers keep the spelling of the generated dataclass repr (the 0.1.0 key);
+    every other context keeps the shared container spelling, and the spelling does not cross
+    into subclass containers or into the synthetic wrappers of callables and objects.
     """
     if isinstance(value, Enum):
         # Before the primitive branch below, whose repr an IntEnum/StrEnum member would
@@ -1074,7 +1111,7 @@ def _stable_config_repr(value, _seen=None, _depth=0):
             # A lambda or nested function: its name is not unique (two factory calls can capture
             # different lambdas of the same name), so its code identifies it too
             code = getattr(value, "__code__", None)
-            fingerprint = _code_fingerprint(code) if code is not None else ""
+            fingerprint = _code_fingerprint(code, _depth) if code is not None else ""
             if fingerprint is None:
                 return None
             base = f"<function {value.__module__}.{qualname} {fingerprint}>" if fingerprint else \
@@ -1086,7 +1123,12 @@ def _stable_config_repr(value, _seen=None, _depth=0):
             return None
         if inspect.ismethod(value):
             self_obj = getattr(value, "__self__", None)
-            if self_obj is not None and not inspect.ismodule(self_obj) and not inspect.isclass(self_obj):
+            # A class receiver is normally named by the method qualname, as before; a
+            # factory-defined one is not (its class attributes may differ between calls of
+            # the same factory), so it is rendered as the bound object like an instance.
+            if self_obj is not None and not inspect.ismodule(self_obj) and (
+                not inspect.isclass(self_obj) or _class_is_factory_defined(self_obj)
+            ):
                 extras = [("self", self_obj), *extras]
         return _callable_extras_text(base, extras, value, _seen, _depth)
     if inspect.isbuiltin(value):
@@ -1101,7 +1143,12 @@ def _stable_config_repr(value, _seen=None, _depth=0):
         module = getattr(value, "__module__", None) or (type(self_obj).__module__ if self_obj is not None else None)
         qualname = getattr(value, "__qualname__", None) or getattr(value, "__name__", "")
         extras = []
-        if self_obj is not None and not inspect.ismodule(self_obj) and not inspect.isclass(self_obj):
+        # The receiver is part of the identity also when it is a class: the name above falls
+        # back to the type's module, so two factory-made classes of the same qualname (or
+        # same-named classes of different modules) would otherwise share a key. Rendering
+        # the class identifies a factory one by its attributes and an ordinary one stably,
+        # and when it cannot be identified the extras rendering returns None.
+        if self_obj is not None and not inspect.ismodule(self_obj):
             extras.append(("self", self_obj))
         return _callable_extras_text(f"<function {module}.{qualname}>", extras, value, _seen, _depth)
     if inspect.isroutine(value):
@@ -1123,7 +1170,7 @@ def _stable_config_repr(value, _seen=None, _depth=0):
             extras.append(("dict", state))
         return _callable_extras_text("functools.partial", extras, value, _seen, _depth)
     if inspect.isclass(value):
-        if "<" not in value.__qualname__:
+        if not _class_is_factory_defined(value):
             return f"<class {value.__module__}.{value.__qualname__}>"
         # A factory-defined class is not identified by its shared name alone: two factory
         # calls create distinct classes whose methods close over different factory variables
@@ -1140,7 +1187,7 @@ def _stable_config_repr(value, _seen=None, _depth=0):
         base = f"<class {value.__module__}.{value.__qualname__}>"
         return base[:-1] + " " + " ".join(behaviour_parts) + ">" if behaviour_parts else base
     if inspect.iscode(value):
-        fingerprint = _code_fingerprint(value)
+        fingerprint = _code_fingerprint(value, _depth)
         return None if fingerprint is None else "<code {} {}>".format(value.co_name, fingerprint)
     if _depth > 8:
         return None
@@ -1157,36 +1204,58 @@ def _stable_config_repr(value, _seen=None, _depth=0):
             if not exact and (getattr(value, "__dict__", None) or _slot_values(value)):
                 return None
             prefix = "" if exact else f"{type(value).__module__}.{type(value).__qualname__}"
+            # Only an exact container propagates the repr spelling to its items: a subclass
+            # container renders with its type prefix, never as its plain repr, so its items
+            # keep the shared spelling they had before (a namedtuple field included).
+            child_repr_spelling = _repr_spelling and exact
         if isinstance(value, dict):
             items = []
             # Insertion order is part of the configuration: a cleaner may apply its items in order.
             for key in value:
-                key_text = _stable_config_repr(key, set(_seen), _depth + 1)
-                value_text = _stable_config_repr(value[key], set(_seen), _depth + 1)
+                key_text = _stable_config_repr(key, set(_seen), _depth + 1, _repr_spelling=child_repr_spelling)
+                value_text = _stable_config_repr(
+                    value[key], set(_seen), _depth + 1, _repr_spelling=child_repr_spelling
+                )
                 if key_text is None or value_text is None:
                     return None
                 items.append(f"{key_text}: {value_text}")
             if isinstance(value, collections.defaultdict):
                 # The factory is part of the configuration: defaultdict(list) and
                 # defaultdict(set) with the same items must not share a key
-                factory_text = _stable_config_repr(value.default_factory, set(_seen), _depth + 1)
+                factory_text = _stable_config_repr(
+                    value.default_factory, set(_seen), _depth + 1, _repr_spelling=child_repr_spelling
+                )
                 if factory_text is None:
                     return None
                 return prefix + f"(default_factory={factory_text})" + "{" + ", ".join(items) + "}"
             return prefix + "{" + ", ".join(items) + "}"
         if isinstance(value, (list, tuple)):
-            items = [_stable_config_repr(item, set(_seen), _depth + 1) for item in value]
+            items = [
+                _stable_config_repr(item, set(_seen), _depth + 1, _repr_spelling=child_repr_spelling)
+                for item in value
+            ]
             if any(item is None for item in items):
                 return None
             opening, closing = ("[", "]") if isinstance(value, list) else ("(", ")")
-            return prefix + opening + ", ".join(items) + closing
+            singleton = "," if _repr_spelling and type(value) is tuple and len(items) == 1 else ""
+            return prefix + opening + ", ".join(items) + singleton + closing
         if isinstance(value, (set, frozenset)):
             items = sorted(
-                text for text in (_stable_config_repr(item, set(_seen), _depth + 1) for item in value)
+                text
+                for text in (
+                    _stable_config_repr(item, set(_seen), _depth + 1, _repr_spelling=child_repr_spelling)
+                    for item in value
+                )
                 if text is not None
             )
             if len(items) != len(value):
                 return None
+            if _repr_spelling and type(value) in (set, frozenset):
+                # The generated repr spells a plain set {...} and an empty set()/frozenset().
+                if not items:
+                    return type(value).__name__ + "()"
+                if isinstance(value, set):
+                    return "{" + ", ".join(items) + "}"
             # Tagged, so that set(), frozenset() and {} differ
             return (prefix or type(value).__name__) + "({" + ", ".join(items) + "})"
         if dataclasses.is_dataclass(value):
@@ -1198,26 +1267,40 @@ def _stable_config_repr(value, _seen=None, _depth=0):
         _seen.discard(id(value))
 
 
-def _const_text(value):
+def _const_text(value, _depth=0):
+    # _depth is the nesting budget shared with _stable_config_repr: each nested code object,
+    # tuple or frozenset constant spends one level, and past the budget the constant (hence
+    # the code fingerprint) is unidentifiable and reported as None instead of growing wider
+    # at every level through re-escaping. Leaf values keep their own depth rule in
+    # _stable_config_repr, so primitives inside a code object at the budget limit still render.
     if inspect.iscode(value):
-        fingerprint = _code_fingerprint(value)
+        fingerprint = _code_fingerprint(value, _depth)
         return None if fingerprint is None else "<code {} {}>".format(value.co_name, fingerprint)
     if isinstance(value, tuple):
-        items = [_const_text(item) for item in value]
+        if _depth > 8:
+            return None
+        items = [_const_text(item, _depth + 1) for item in value]
         return None if any(item is None for item in items) else "(" + ", ".join(items) + ")"
     if isinstance(value, frozenset):
-        items = [_const_text(item) for item in value]
+        if _depth > 8:
+            return None
+        items = [_const_text(item, _depth + 1) for item in value]
         return None if any(item is None for item in items) else "frozenset({" + ", ".join(sorted(items)) + "})"
-    return _stable_config_repr(value) or "<unidentifiable const>"
+    # A leaf that cannot be identified (a date constant) is None, never a shared placeholder:
+    # two code objects differing only in such a constant must not share a fingerprint.
+    return _stable_config_repr(value, _depth=_depth)
 
 
-def _code_fingerprint(code):
+def _code_fingerprint(code, _depth=0):
     # co_consts may hold nested code objects whose repr contains a memory address, so constants
     # are rendered recursively instead of repr'd directly. None when they cannot be rendered
-    # (e.g. nested tuple constants deeper than the recursion limit), so the caller treats the
-    # code as unidentifiable instead of crashing or collapsing distinct constants together.
+    # (e.g. nested tuple constants deeper than the recursion limit, or nesting past the
+    # budget above), so the caller treats the code as unidentifiable instead of crashing or
+    # collapsing distinct constants together.
+    if _depth > 8:
+        return None
     try:
-        consts = tuple(_const_text(const) for const in code.co_consts)
+        consts = tuple(_const_text(const, _depth + 1) for const in code.co_consts)
         if any(const is None for const in consts):
             return None
         return repr((code.co_code, consts, code.co_names, code.co_varnames))
@@ -1280,7 +1363,17 @@ def _callable_config_parts(func):
         if isinstance(func_state, dict) and func_state:
             add("func_state", func_state)
     self_obj = getattr(func, "__self__", None)
-    if self_obj is not None and not inspect.ismodule(self_obj) and not inspect.isclass(self_obj):
+    if self_obj is not None and inspect.isclass(self_obj) and (
+        inspect.isbuiltin(func) or _class_is_factory_defined(self_obj)
+    ):
+        # A class receiver the method name alone does not identify (a built-in bound to a
+        # class, whose rendering falls back to the type's module; a factory-defined class
+        # for a Python method): render the class itself, as _stable_config_repr does for a
+        # captured bound built-in. When it cannot be identified, add() marks the callable
+        # unidentifiable. An ordinary Python classmethod receiver is named by its qualname
+        # and module source, as before.
+        add("self", self_obj)
+    elif self_obj is not None and not inspect.ismodule(self_obj) and not inspect.isclass(self_obj):
         add("self_type", type(self_obj))
         state = getattr(self_obj, "__dict__", None)
         if isinstance(state, dict):
@@ -1672,6 +1765,14 @@ def _load_word_vectors_in_memory(vec_file, source, chunk_size=50000, expected_di
     def flush(chunk_words, tails):
         nonlocal total, total_sq
         values = np.array(" ".join(tails).split(" "), dtype=np.float32).reshape(-1, dim)
+        if len(words) + len(values) > n_rows:
+            # The file gained valid rows between the counting and parsing passes (for
+            # example a blank line became a vector): fail clearly instead of writing
+            # past the allocation (which NumPy silently drops for one-row chunks) or
+            # returning words without their vectors.
+            raise ValueError(
+                "{} changed while reading: counted {} valid rows but parsed more".format(vec_file, n_rows)
+            )
         vectors[len(words) : len(words) + len(values)] = values
         words.extend(chunk_words)
         values = values.astype(np.float64)
@@ -1746,6 +1847,12 @@ def _convert_word_vectors(vec_file, npy_file, vocab_file, meta_file, source, chu
     def flush(chunk_words, tails):
         nonlocal total, total_sq
         values = np.fromstring(" ".join(tails), dtype=np.float32, sep=" ").reshape(-1, dim)
+        if len(words) + len(values) > vectors.shape[0]:
+            # Same guard as the in-memory loader: the file gained rows between the
+            # physical-line counting pass and this parsing pass.
+            raise ValueError(
+                "{} changed while reading: counted {} rows but parsed more".format(vec_file, vectors.shape[0])
+            )
         vectors[len(words) : len(words) + len(values)] = values
         words.extend(chunk_words)
         values = values.astype(np.float64)

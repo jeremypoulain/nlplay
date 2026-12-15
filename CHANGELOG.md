@@ -15,7 +15,9 @@ All notable changes to nlplay are documented here, following
   uncacheable instead of being reused from cache, a `functools.partial` target, a captured function and a
   class or enum defined inside a function are identified by their closure, defaults and state recursively,
   attributes set on a function are included, and a `defaultdict`'s `default_factory` is part of the key.
-  Cleaners whose configuration was already identified completely keep their previous cache keys. Still not
+  Cleaners whose configuration was already identified completely keep their previous cache keys, except a
+  dataclass field holding a namedtuple or a set of strings (whose 0.1.0 key followed the per-process hash
+  order): those are rebuilt once. Still not
   tracked: the defaults of a module-level function captured by a cleaner if changed at run time, and edits
   to the source of a helper module (pass `force_rebuild=True` after such a change).
 - Removing a stale preprocessed copy now also requires its recorded `text_col`, `header`, `sep` and

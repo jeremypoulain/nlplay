@@ -1,4 +1,5 @@
 import dataclasses
+import datetime
 import enum
 import functools
 import hashlib
@@ -12,7 +13,7 @@ import re
 import shutil
 import tarfile
 import types
-from collections import OrderedDict, defaultdict
+from collections import OrderedDict, defaultdict, namedtuple
 from pathlib import Path
 from zipfile import ZipFile
 
@@ -30,6 +31,7 @@ from nlplay.data.cache import (
     DSManager,
     WordVectorsManager,
     _callable_config_parts,
+    _convert_word_vectors,
     _file_signature,
     _func_signature,
     _join_text_columns,
@@ -122,6 +124,35 @@ class FrozenSlottedConfig:
 @dataclasses.dataclass(order=True)
 class OrderedConfig:
     prefix: str
+
+
+@dataclasses.dataclass
+class ContainerConfig:
+    marks: tuple
+    tags: set
+    frozen: frozenset
+    nested: tuple
+
+
+@dataclasses.dataclass
+class ReprHiddenContainerConfig:
+    marks: tuple = dataclasses.field(repr=False)
+
+
+@dataclasses.dataclass
+class AnyFieldConfig:
+    value: object = None
+
+
+class TupleSubclass(tuple):
+    pass
+
+
+class ListSubclass(list):
+    pass
+
+
+Point = namedtuple("Point", ["x"])
 
 
 class ConfiguredCleaner:
@@ -432,6 +463,18 @@ def test_ordinary_cleaner_cache_keys_are_unchanged():
     # frozen, slotted and ordered ones, whose decorator adds methods of its own (and __replace__ on 3.13)
     for config in (ReprVisibleConfig("a:"), FrozenConfig("a:"), FrozenSlottedConfig("a:"), OrderedConfig("a:")):
         assert _stable_config_repr(config) == repr(config)
+    # Container fields keep the generated repr spelling too (singleton-tuple comma, plain set
+    # spelling, empty set/frozenset, nested singleton tuples), while the shared spelling used
+    # outside a dataclass is unchanged.
+    container_config = ContainerConfig((1,), {1, 2}, frozenset({1, 2}), ((1,), 2))
+    assert _stable_config_repr(container_config) == repr(container_config)
+    assert _stable_config_repr(ContainerConfig((), set(), frozenset(), ())) == repr(
+        ContainerConfig((), set(), frozenset(), ())
+    )
+    assert _stable_config_repr((1,)) == "(1)"
+    assert _stable_config_repr({1, 2}) == "set({1, 2})"
+    # A repr=False field is still rendered, with the same spelling, even though repr hides it.
+    assert _stable_config_repr(ReprHiddenContainerConfig((1,))) == "ReprHiddenContainerConfig(marks=(1,))"
 
 
 def test_preprocess_csv_distinguishes_configuration_hidden_by_repr(tmp_path):
@@ -890,6 +933,230 @@ def test_deeply_nested_code_constants_are_unidentifiable():
     nested.__module__ = __name__
     assert _stable_config_repr(nested) is None
     assert _func_signature(nested)[1:] == (None, None)
+
+
+def test_deeply_nested_function_code_is_unidentifiable():
+    # Each nesting level re-escapes the child fingerprint, so without the shared nesting
+    # budget the key of a bound method wrapping nested lambdas grows exponentially and is
+    # computed even for force_rebuild. Past the budget it is unidentifiable (None) instead.
+    def clean(text):
+        return text
+
+    def wrap(depth):
+        code = clean.__code__
+        for _ in range(depth):
+            code = code.replace(co_consts=(code,))
+        wrapped = types.FunctionType(code, {}, "clean")
+        wrapped.__qualname__ = "make.<locals>.clean"
+        wrapped.__module__ = __name__
+        return wrapped
+
+    assert _stable_config_repr(wrap(12)) is None
+    assert _func_signature(wrap(12))[1:] == (None, None)
+    # A shallow nesting stays identifiable, with its former fingerprint.
+    assert _stable_config_repr(wrap(2)) is not None
+    assert _func_signature(wrap(2))[1] is not None
+
+
+def test_unidentifiable_code_constants_do_not_share_a_cache_key(tmp_path):
+    # Two generated cleaners with identical bytecode except for a datetime.date constant:
+    # the date cannot be identified by the object renderer, so both cleaners are
+    # uncacheable (None) instead of sharing one placeholder fingerprint and reusing
+    # each other's cached csv.
+    src = _write_csv(tmp_path / "data" / "train.csv", [["hello", 0]], header=["text", "label"])
+    cache_dir = tmp_path / "cache"
+
+    def make_cleaner(first):
+        # Generate the cleaner the comment describes: identical bytecode for
+        # str(constant) + text, with the date itself as the code constant.
+        def template(text):
+            return str(2024) + text
+
+        day = 1 if first else 2
+        consts = tuple(
+            datetime.date(2024, 1, day) if const == 2024 else const for const in template.__code__.co_consts
+        )
+        clean = types.FunctionType(template.__code__.replace(co_consts=consts), {}, "clean")
+        clean.__qualname__ = "make_cleaner.<locals>.clean"
+        clean.__module__ = __name__
+        return clean
+
+    first = preprocess_csv(src, make_cleaner(True), text_col=0, ncore=1, cache_dir=cache_dir)
+    assert pd.read_csv(first)["text"].tolist() == ["2024-01-01hello"]
+    second = preprocess_csv(src, make_cleaner(False), text_col=0, ncore=1, cache_dir=cache_dir)
+    assert pd.read_csv(second)["text"].tolist() == ["2024-01-02hello"] and second != first
+    # Uncacheable: the same cleaner again is cleaned afresh into its own file.
+    assert preprocess_csv(src, make_cleaner(True), text_col=0, ncore=1, cache_dir=cache_dir) != first
+    assert _func_signature(make_cleaner(True))[1:] == (None, None)
+
+    # Neighbouring case: an identifiable literal constant keeps its fingerprint.
+    def clean_base(text):
+        return text
+
+    def with_const(const):
+        fn = types.FunctionType(clean_base.__code__.replace(co_consts=(const,)), {}, "clean")
+        fn.__qualname__ = "make.<locals>.clean"
+        fn.__module__ = __name__
+        return fn
+
+    assert _stable_config_repr(with_const(datetime.date(2024, 1, 1))) is None
+    assert _stable_config_repr(with_const("2024-01-01")) != _stable_config_repr(with_const("2024-01-02"))
+
+
+def test_class_bound_builtin_method_identifies_its_class(tmp_path):
+    src = _write_csv(tmp_path / "data" / "train.csv", [["hello", 0]], header=["text", "label"])
+    cache_dir = tmp_path / "cache"
+
+    def run(cleaner):
+        out = preprocess_csv(src, cleaner, text_col=0, ncore=1, cache_dir=cache_dir)
+        return out, pd.read_csv(out)["text"].tolist()
+
+    def make_fromkeys(prefix):
+        class Lookup(dict):
+            pass
+
+        Lookup.prefix = prefix
+        return Lookup.fromkeys
+
+    def make_cleaner(prefix):
+        fromkeys = make_fromkeys(prefix)
+
+        def clean(text):
+            return fromkeys.__self__.prefix + text
+
+        return clean
+
+    # The cleaner captures only the bound built-in, not the class: the class receiver
+    # (with its factory attribute) is part of the identity, so the two configurations
+    # differ and the same one again is a cache hit.
+    out_a, texts_a = run(make_cleaner("a:"))
+    out_b, texts_b = run(make_cleaner("b:"))
+    assert texts_a == ["a:hello"] and texts_b == ["b:hello"] and out_a != out_b
+    assert run(make_cleaner("b:"))[0] == out_b
+    assert _stable_config_repr(make_fromkeys("a:")) != _stable_config_repr(make_fromkeys("b:"))
+    assert _func_signature(make_fromkeys("a:"))[1:] != _func_signature(make_fromkeys("b:"))[1:]
+    # An ordinary class receiver remains stable and cacheable.
+    assert _stable_config_repr(dict.fromkeys) == "<function builtins.dict.fromkeys> self=<class builtins.dict>"
+    assert _callable_config_parts(dict.fromkeys)[1] is True
+
+    # The same class-receiver case for a factory-defined Python classmethod captured
+    # without its class.
+    def make_bound_method(prefix):
+        class FactoryCleaner:
+            prefix_attr = prefix
+
+            @classmethod
+            def clean(cls, text):
+                return cls.prefix_attr + text
+
+        return FactoryCleaner.clean
+
+    out_a, texts_a = run(make_bound_method("a:"))
+    out_b, texts_b = run(make_bound_method("b:"))
+    assert texts_a == ["a:hello"] and texts_b == ["b:hello"] and out_a != out_b
+    assert run(make_bound_method("b:"))[0] == out_b
+
+
+def test_repr_spelling_stays_inside_dataclass_fields():
+    # The repr spelling (singleton-tuple comma, plain set spelling) applies to a dataclass
+    # field value and to exact containers nested in it. It must not leak through the synthetic
+    # wrappers of callables and objects stored in a field (a closure/defaults tuple, partial
+    # args, an instance __dict__), nor into subclass containers, whose rendering never was
+    # the generated repr: those keep the spelling they had before, so their keys do not move.
+    def make_cleaner(prefix):
+        def clean(text):
+            return prefix + text
+
+        return clean
+
+    closure_text = _stable_config_repr(AnyFieldConfig(make_cleaner("a:")))
+    assert "closure=('a:')" in closure_text and "closure=('a:',)" not in closure_text
+    partial_text = _stable_config_repr(AnyFieldConfig(functools.partial(prefix_cleaner, (1,))))
+    assert "args=((1))" in partial_text
+    instance_text = _stable_config_repr(AnyFieldConfig(PrefixCleaner((1,))))
+    assert "dict={'prefix': (1)}" in instance_text
+    namespace_text = _stable_config_repr(AnyFieldConfig(types.SimpleNamespace(x=(1,))))
+    assert "dict={'x': (1)}" in namespace_text
+    assert _stable_config_repr(AnyFieldConfig(Point(1))) == (
+        f"AnyFieldConfig(value={Point.__module__}.Point(1))"
+    )
+    assert _stable_config_repr(AnyFieldConfig(TupleSubclass((1,)))) == (
+        f"AnyFieldConfig(value={TupleSubclass.__module__}.TupleSubclass(1))"
+    )
+    assert _stable_config_repr(AnyFieldConfig(ListSubclass([(1,)]))) == (
+        f"AnyFieldConfig(value={ListSubclass.__module__}.ListSubclass[(1)])"
+    )
+    extra_config = AnyFieldConfig("x")
+    extra_config.extra = (1,)
+    assert _stable_config_repr(extra_config) == "AnyFieldConfig(value='x', extra 'extra'=(1))"
+    # The field value itself still keeps the generated repr spelling.
+    assert _stable_config_repr(AnyFieldConfig({(1,), 2})) == repr(AnyFieldConfig({(1,), 2}))
+
+
+def test_type_created_factory_classes_are_distinguished(tmp_path):
+    # A class built with type() inside a factory has a plain qualname (no "<locals>"), so the
+    # "<" test alone does not see it as factory-defined: two calls making classes of the same
+    # name but different class attributes must not share a cache key, whether the class is
+    # reached through a captured bound built-in, a bound classmethod, a callable instance,
+    # or captured directly.
+    src = _write_csv(tmp_path / "data" / "train.csv", [["hello", 0]], header=["text", "label"])
+    cache_dir = tmp_path / "cache"
+
+    def run(cleaner):
+        out = preprocess_csv(src, cleaner, text_col=0, ncore=1, cache_dir=cache_dir)
+        return out, pd.read_csv(out)["text"].tolist()
+
+    def make_lookup_cleaner(prefix):
+        lookup = type("Lookup", (dict,), {"prefix": prefix})
+        fromkeys = lookup.fromkeys
+
+        def clean(text):
+            return fromkeys.__self__.prefix + text
+
+        return clean
+
+    out_a, texts_a = run(make_lookup_cleaner("a:"))
+    out_b, texts_b = run(make_lookup_cleaner("b:"))
+    assert texts_a == ["a:hello"] and texts_b == ["b:hello"] and out_a != out_b
+    assert run(make_lookup_cleaner("b:"))[0] == out_b
+
+    def make_bound_method(prefix):
+        def clean(cls, text):
+            return cls.prefix_attr + text
+
+        factory_cleaner = type(
+            "FactoryCleaner", (), {"prefix_attr": prefix, "clean": classmethod(clean)}
+        )
+        return factory_cleaner.clean
+
+    out_a, texts_a = run(make_bound_method("a:"))
+    out_b, texts_b = run(make_bound_method("b:"))
+    assert texts_a == ["a:hello"] and texts_b == ["b:hello"] and out_a != out_b
+    assert run(make_bound_method("b:"))[0] == out_b
+
+    def make_instance(prefix):
+        def call(self, text):
+            return self.prefix_attr + text
+
+        cleaner_type = type("Cleaner", (), {"prefix_attr": prefix, "__call__": call})
+        return cleaner_type()
+
+    out_a, texts_a = run(make_instance("a:"))
+    out_b, texts_b = run(make_instance("b:"))
+    assert texts_a == ["a:hello"] and texts_b == ["b:hello"] and out_a != out_b
+    assert run(make_instance("b:"))[0] == out_b
+
+    def make_namedtuple_cleaner(fields):
+        point = namedtuple("Point", fields)
+
+        def clean(text):
+            return ",".join(point._fields) + ":" + text
+
+        return clean
+
+    out_a, texts_a = run(make_namedtuple_cleaner(["x"]))
+    out_b, texts_b = run(make_namedtuple_cleaner(["y"]))
+    assert texts_a == ["x:hello"] and texts_b == ["y:hello"] and out_a != out_b
 
 
 def test_preprocess_csv_stale_cleanup_respects_reading_arguments(tmp_path):
@@ -1553,6 +1820,53 @@ def test_load_word_vectors_in_memory_survives_a_changed_reread(tmp_path, monkeyp
     words, vectors, meta = _load_word_vectors_in_memory(str(vec_file), _file_signature(vec_file))
     assert words == ["hello"] and vectors.shape == (1, 2) and vectors.base is None
     np.testing.assert_array_equal(vectors, np.asarray([[1, 2]], dtype=np.float32))
+
+
+@pytest.mark.parametrize("chunk_size", [1, 2, 50000])
+def test_load_word_vectors_in_memory_rejects_a_reread_with_more_rows(tmp_path, monkeypatch, chunk_size):
+    # A blank line becoming a valid vector between the counting and parsing passes makes
+    # the parsing pass keep more rows than were allocated: fail with a clear error at the
+    # first write that does not fit, for every chunk size, instead of a broadcast error
+    # or (with one-row chunks) silently returning words without their vectors.
+    vec_file = tmp_path / "vec.txt"
+    vec_file.write_text("2 2\nhello 1 2\n\nworld 3 4\n", encoding="utf8")
+    passes = []
+
+    def fake_read_lines(path):
+        return iter(passes.pop(0))
+
+    monkeypatch.setattr("nlplay.data.cache._read_vec_lines", fake_read_lines)
+    passes[:] = [
+        ["2 2"],
+        ["2 2", "hello 1 2", "", "world 3 4"],
+        ["2 2", "hello 1 2", "extra 5 6", "world 3 4"],
+    ]
+    with pytest.raises(ValueError, match="changed while reading"):
+        _load_word_vectors_in_memory(str(vec_file), _file_signature(vec_file), chunk_size=chunk_size)
+
+
+def test_convert_word_vectors_rejects_a_file_that_gains_rows(tmp_path, monkeypatch):
+    # The converting pass counts physical lines before parsing: a file that gains rows
+    # between the two reads must not write past its memmap and publish mismatched
+    # sidecars (more words in the vocab file than rows in the matrix).
+    vec_file = tmp_path / "vec.txt"
+    vec_file.write_text("hello 1 2\nworld 3 4\n", encoding="utf8")
+    passes = [["hello 1 2"], ["hello 1 2", "extra 5 6", "world 3 4"]]
+
+    def fake_read_lines(path):
+        return iter(passes.pop(0))
+
+    monkeypatch.setattr("nlplay.data.cache._read_vec_lines", fake_read_lines)
+    with pytest.raises(ValueError, match="changed while reading"):
+        _convert_word_vectors(
+            str(vec_file),
+            str(tmp_path / "vec.npy"),
+            str(tmp_path / "vec.vocab.txt"),
+            str(tmp_path / "vec.meta.json"),
+            _file_signature(vec_file),
+            chunk_size=1,
+        )
+    assert not (tmp_path / "vec.meta.json").exists()
 
 
 def test_cache_manager_size_and_clear(tmp_path):
