@@ -5,10 +5,11 @@ import os
 import random
 import time
 import warnings
-from collections.abc import Callable
+from collections.abc import Callable, Sized
 from contextlib import ExitStack, contextmanager
 from datetime import datetime
 from pathlib import Path
+from typing import Any, cast
 from uuid import uuid4
 
 import numpy as np
@@ -106,15 +107,15 @@ class PytorchModelTrainer(object):
         criterion=None,
         optimizer=None,
         lr_scheduler=None,
-        train_ds: Dataset = None,
+        train_ds: Dataset | None = None,
         *,
-        val_ds: Dataset = None,
-        test_ds: Dataset = None,
+        val_ds: Dataset | None = None,
+        test_ds: Dataset | None = None,
         batch_size: int = 64,
         n_workers: int = 0,
         epochs: int = 5,
-        model_output_folder: Path = "",
-        max_grad_clip_norm: float = None,
+        model_output_folder: str | Path = "",
+        max_grad_clip_norm: float | None = None,
         checkpoint_file_suffix: str = "",
         early_stopping=True,
         early_stopping_patience: int | None = 3,
@@ -269,7 +270,7 @@ class PytorchModelTrainer(object):
         if min(self.n_epochs, self.batch_size, self.log_interval) < 1 or self.num_workers < 0:
             raise ValueError("epochs, batch_size and log_interval must be positive, and n_workers non-negative")
         for name, dataset in (("train", self.train_ds), ("validation", self.val_ds), ("test", self.test_ds)):
-            if (dataset is None and name == "train") or (dataset is not None and len(dataset) == 0):
+            if (dataset is None and name == "train") or (dataset is not None and len(cast(Sized, dataset)) == 0):
                 raise ValueError(f"{name} dataset must be nonempty")
         if self.calibrate and self.val_ds is None:
             raise ValueError("Calibration requires a validation dataset")
@@ -293,9 +294,12 @@ class PytorchModelTrainer(object):
                               "cuda" if torch.cuda.is_available() else "cpu")
         self._pin_memory = device.type == "cuda"
 
-        self.train_dl = self._data_loader(self.train_ds, shuffle=True)
-        self.test_dl = self._data_loader(self.test_ds, shuffle=False) if self.test_ds is not None else None
-        self.val_dl = self._data_loader(self.val_ds, shuffle=False) if self.val_ds is not None else None
+        # train_ds was validated nonempty above; val/test are present by their None checks
+        self.train_dl = self._data_loader(cast(Dataset, self.train_ds), shuffle=True)
+        self.test_dl = self._data_loader(cast(Dataset, self.test_ds), shuffle=False) \
+            if self.test_ds is not None else None
+        self.val_dl = self._data_loader(cast(Dataset, self.val_ds), shuffle=False) \
+            if self.val_ds is not None else None
 
         self.model = self.model.to(device)
         self.criterion = self.criterion.to(device)
@@ -446,7 +450,8 @@ class PytorchModelTrainer(object):
                 step_result = self.grad_scaler.step(self.optimizer)
                 self.grad_scaler.update()
                 step_skipped = (step_result is False
-                                or (scale_before is not None and callable(get_scale) and get_scale() < scale_before))
+                                or (scale_before is not None and callable(get_scale)
+                                    and cast(float, get_scale()) < cast(float, scale_before)))
 
                 # Adjust learning rate / scheduler if specified, once per completed optimizer update
                 if self.lr_scheduler is not None and not step_skipped:
@@ -499,7 +504,8 @@ class PytorchModelTrainer(object):
                             logger.info(
                                 f"EarlyStopping patience counter: {self.es_counter} out of {self.es_patience}"
                             )
-                            if self.es_counter >= self.es_patience:
+                            # apply_early_stopping is only set when a patience was given
+                            if self.es_counter >= cast(int, self.es_patience):
                                 self.early_stop = True
                                 logger.warning("/!\\ Early stopping model training /!\\ ")
                 # Called after the checkpoint, so that the epoch it sees is saved if it is the best one
@@ -561,16 +567,19 @@ class PytorchModelTrainer(object):
             indices = base.indices if indices is None else [base.indices[i] for i in indices]
             base = base.dataset
         collate_fn = getattr(base, "collate_fn", None)
-        batch_sampler = base.batch_sampler(self.batch_size, shuffle) if hasattr(base, "batch_sampler") else None
+        # cast: batch_sampler is defined by some datasets, not by Dataset's stub
+        batch_sampler = cast(Any, base).batch_sampler(self.batch_size, shuffle) \
+            if hasattr(base, "batch_sampler") else None
         if batch_sampler is not None and indices is not None:
             if not hasattr(batch_sampler, "subset"):
                 raise TypeError(f"The batch sampler of {type(base).__name__} cannot be restricted to a Subset")
             batch_sampler = batch_sampler.subset(indices)
         # Workers stay alive between epochs and the evaluation passes, and are seeded from the run seed
         pin_memory = getattr(self, "_pin_memory", False)
-        if isinstance(base, SparseCSRDataset) and TorchVersion(torch.__version__) < (2, 5):
+        # TorchVersion compares against a tuple at runtime; its stub has no such ordering
+        if isinstance(base, SparseCSRDataset) and cast(Any, TorchVersion(torch.__version__)) < (2, 5):
             pin_memory = False
-        workers = dict(num_workers=self.num_workers, pin_memory=pin_memory)
+        workers: dict[str, Any] = dict(num_workers=self.num_workers, pin_memory=pin_memory)
         if self.num_workers > 0:
             workers.update(persistent_workers=True, worker_init_fn=_seed_worker,
                            multiprocessing_context=getattr(self, "multiprocessing_context", None))
@@ -695,7 +704,8 @@ class PytorchModelTrainer(object):
         """
         model = self.inference_model
         if device is None:
-            device = next(self.model.parameters(), torch.empty(0)).device
+            # the trained model is set by then; cast is a runtime no-op
+            device = next(cast(torch.nn.Module, self.model).parameters(), torch.empty(0)).device
         return predict(model, data_loader, device)
 
     @property
@@ -710,7 +720,8 @@ class PytorchModelTrainer(object):
         """Saves the model when the monitored validation metric improves."""
         if self.model_output_folder:
             os.makedirs(self.model_output_folder, exist_ok=True)
-        checkpoint = {"model": self.model.state_dict(), "run_id": self._checkpoint_run_id}
+        # a checkpoint needs a model; cast keeps a model-less trainer failing as before
+        checkpoint = {"model": cast(torch.nn.Module, self.model).state_dict(), "run_id": self._checkpoint_run_id}
         if self.optimizer is not None:
             checkpoint["optimizer"] = self.optimizer.state_dict()
         if self.lr_scheduler is not None:
@@ -722,7 +733,8 @@ class PytorchModelTrainer(object):
     def load_checkpoint(self, model_file_path: str):
         # Loaded on CPU, load_state_dict copies the weights to the device of the model
         checkpoint = torch.load(model_file_path, map_location="cpu", weights_only=True)
-        self.model.load_state_dict(checkpoint["model"])
+        # a checkpoint load needs a model; cast keeps a model-less trainer failing as before
+        cast(torch.nn.Module, self.model).load_state_dict(checkpoint["model"])
         if self.optimizer is not None and "optimizer" in checkpoint:
             self.optimizer.load_state_dict(checkpoint["optimizer"])
         if self.lr_scheduler is not None and "scheduler" in checkpoint:
@@ -745,5 +757,5 @@ class PytorchModelTrainer(object):
                 scaler.log_inv_temperature.fill_(-math.log(self.temperature))
         else:
             return
-        device = next(self.model.parameters(), torch.empty(0)).device
-        self.calibrated_model = TemperatureScaledModel(self.model, scaler.to(device))
+        device = next(cast(torch.nn.Module, self.model).parameters(), torch.empty(0)).device
+        self.calibrated_model = TemperatureScaledModel(cast(torch.nn.Module, self.model), scaler.to(device))

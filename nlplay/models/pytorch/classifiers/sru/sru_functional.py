@@ -180,11 +180,11 @@ class SRU_Compute_CPU():
                 # always returns the length axis, which an explicitly 3-D one-step input keeps
                 return (h[0] if x.dim() == 2 else h), c
             elif torch.is_grad_enabled():
-                warnings.warn("Running SRU on CPU with grad_enabled=True. Are you sure?")
+                warnings.warn("Running SRU on CPU with grad_enabled=True. Are you sure?", stacklevel=2)
             # otherwise mask_c is set under no_grad: the Python loop below applies the dropout mask
         else:
             warnings.warn("C++ kernel for SRU CPU inference was not loaded. "
-                          "Use Python version instead.")
+                          "Use Python version instead.", stacklevel=2)
 
         mask_pad_ = mask_pad.view(length, batch, 1).bool() if mask_pad is not None else None
         u = u.contiguous().view(length, batch, bidir, d, k)

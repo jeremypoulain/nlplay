@@ -83,7 +83,7 @@ def test_multiclass_hinge_matches_weston_watkins(p):
     x, y = _logits()
     weight = torch.tensor([1.0, 2.0, 0.5, 1.5])
     expected = []
-    for scores, label in zip(x, y):
+    for scores, label in zip(x, y, strict=True):
         terms = [max(0.0, 1.0 - scores[label].item() + scores[j].item()) ** p for j in range(4) if j != label]
         expected.append(weight[label].item() * sum(terms))
     loss = MultiClassHingeLoss(p=p, weight=weight, reduction="none")(x, y)

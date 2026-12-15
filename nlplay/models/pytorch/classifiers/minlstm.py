@@ -75,7 +75,8 @@ class MinLSTMLayer(nn.Module):
         """
         directions = self.linear(x).chunk(2 if self.bidirectional else 1, dim=2)
         out = []
-        for reverse, projection in zip((False, True), directions):
+        # strict=False: chunk yields one direction when not bidirectional
+        for reverse, projection in zip((False, True), directions, strict=False):
             decay, update = _recurrence_coefficients(projection)
             if x.size(1):
                 update = masked_affine_scan(decay, update, mask, reverse=reverse,

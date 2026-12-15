@@ -445,6 +445,15 @@ def test_sparse_csr_generator_batches_sparse_rows_for_the_linear_model(tmp_path)
     torch.testing.assert_close(restored.labels, sparse_train.labels)
 
 
+@pytest.mark.filterwarnings("ignore:Sparse CSR tensor support is in beta state")
+def test_sparse_csr_collate_truncates_extra_trailing_fields_of_longer_items_as_before():
+    dataset = SparseCSRDataset(csr_matrix([[1.0, 0.0], [0.0, 2.0]]), [0, 1])
+    expected_x, expected_y = dataset.collate_fn([dataset[0], dataset[1]])
+    x, y = dataset.collate_fn([dataset[0], (*dataset[1], 99)])
+    torch.testing.assert_close(x.to_dense(), expected_x.to_dense())
+    assert y.tolist() == expected_y.tolist()
+
+
 def test_ds_generator_punctuation_tokenizer_matches_between_cache_paths(tmp_path):
 
     raw_texts = ["I can't! Good film.", "I can go. Bad film!"] * 6

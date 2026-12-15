@@ -19,14 +19,18 @@ class TextCNN(nn.Module):
         model_type="rand",
         max_sent_len=400,
         embedding_dim=300,
-        filters=[2, 3, 4],
-        kernel_sizes=[50, 50, 50],
+        filters=None,
+        kernel_sizes=None,
         dropout_prob=0.5,
         pretrained_vec=None,
         pad_index=0,
     ):
 
         super(TextCNN, self).__init__()
+        if filters is None:
+            filters = [2, 3, 4]
+        if kernel_sizes is None:
+            kernel_sizes = [50, 50, 50]
 
         if model_type not in {"rand", "static", "non-static", "multichannel"}:
             raise ValueError(f"Unknown model_type: {model_type}")

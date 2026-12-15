@@ -517,6 +517,22 @@ def test_ordinary_cleaner_cache_keys_are_unchanged():
         ],
         True,
     )
+    # A callable instance is identified by its class __call__: equal configurations keep the
+    # same signature, a different one differs (no hash is pinned here, as the module source of
+    # this test module is part of it and changes with any edit of this file).
+    instance_name, instance_hash, instance_config = _func_signature(PrefixCleaner("a:"))
+    assert instance_name == f"{PrefixCleaner.__module__}.PrefixCleaner.__call__"
+    assert instance_hash is not None
+    assert (instance_hash, instance_config) == _func_signature(PrefixCleaner("a:"))[1:]
+    assert instance_config != _func_signature(PrefixCleaner("b:"))[2]
+    partial_name, partial_hash, _ = _func_signature(functools.partial(prefix_cleaner, prefix="a:"))
+    assert partial_name == f"functools.partial({prefix_cleaner.__module__}.prefix_cleaner)"
+    assert partial_hash is not None
+    assert _func_signature(len) == (
+        "builtins.len",
+        "a573b540d2dde90ba6da3b9d6286c8ec60c10044",
+        "da39a3ee5e6b4b0d3255bfef95601890afd80709",
+    )
 
     def make_cleaner(prefix):
         def clean(text):

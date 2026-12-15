@@ -158,12 +158,12 @@ def test_plain_radam_is_a_deprecated_alias_of_radam():
     x = torch.randn(8, 4)
     with pytest.warns(DeprecationWarning, match="RAdam"):
         plain = PlainRAdam(models[1].parameters(), lr=1e-2)
-    for model, opt in zip(models, (RAdam(models[0].parameters(), lr=1e-2), plain)):
+    for model, opt in zip(models, (RAdam(models[0].parameters(), lr=1e-2), plain), strict=True):
         for _ in range(10):
             opt.zero_grad()
             model(x).square().mean().backward()
             opt.step()
-    for a, b in zip(models[0].parameters(), models[1].parameters()):
+    for a, b in zip(models[0].parameters(), models[1].parameters(), strict=True):
         assert torch.equal(a, b)
 
 def _toy_problem():
@@ -187,9 +187,9 @@ def test_schedule_free_train_eval_modes(name):
     train_point = [p.detach().clone() for p in model.parameters()]
     opt.eval()
     assert nn.functional.cross_entropy(model(x), y).item() < first
-    assert any(not torch.equal(a, p) for a, p in zip(train_point, model.parameters()))
+    assert any(not torch.equal(a, p) for a, p in zip(train_point, model.parameters(), strict=True))
     opt.train()
-    assert all(torch.allclose(a, p, atol=1e-6) for a, p in zip(train_point, model.parameters()))
+    assert all(torch.allclose(a, p, atol=1e-6) for a, p in zip(train_point, model.parameters(), strict=True))
 
 
 def test_prodigy_learns_with_default_lr():

@@ -379,7 +379,7 @@ def char_token_ids(X, vocab, max_seq: int = 1014):
         raise ValueError("max_seq must be nonnegative")
     blank = len(vocab)
     ids = np.full((len(X), max_seq), blank, dtype=np.int32)
-    for row, sentence in zip(ids, X):
+    for row, sentence in zip(ids, X, strict=True):
         for pos, char in enumerate(reversed(sentence.lower()[-max_seq:]) if max_seq else ()):
             row[pos] = vocab.get(char, blank)
     return ids

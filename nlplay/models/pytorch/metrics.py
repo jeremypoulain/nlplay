@@ -195,7 +195,7 @@ def format_metrics(results: dict, class_names=None) -> str:
     names = [str(n) for n in (class_names or labels)]
     width = max(9, max(len(n) for n in names) + 1)
     lines.append("   {:<{w}} {:>9} {:>9} {:>9} {:>9}".format("class", "precision", "recall", "f1", "support", w=width))
-    for name, label in zip(names, labels):
+    for name, label in zip(names, labels, strict=False):
         s = results["per_class"][label]
         lines.append("   {:<{w}} {:>9.4f} {:>9.4f} {:>9.4f} {:>9d}".format(
             name, s["precision"], s["recall"], s["f1"], s["support"], w=width))
@@ -204,7 +204,7 @@ def format_metrics(results: dict, class_names=None) -> str:
     cell = max(width, len(str(cm.max())) + 1)
     lines.append("   Confusion matrix (rows: targets, columns: predictions)")
     lines.append("   " + " " * width + "".join("{:>{c}}".format(n, c=cell) for n in names))
-    for name, row in zip(names, cm):
+    for name, row in zip(names, cm, strict=False):
         lines.append("   {:<{w}}".format(name, w=width) + "".join("{:>{c}d}".format(v, c=cell) for v in row))
     return "\n".join(lines)
 

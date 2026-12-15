@@ -44,10 +44,20 @@ All notable changes to nlplay are documented here, following
   file, in the plain save and in the quantize pass alike (fastText 0.9.2 exposes no quantized input matrix to
   Python), so a truncated save is refused instead of replacing a good model; asking to quantize a model that
   is already quantized keeps its staged quantized file instead of crashing in fastText.
+- `LEAM` and `TextCNN` no longer share mutable list defaults between instances: their list parameters now default
+  to `None` and build the previous values per instance (stored types and values are unchanged). Pairings that are
+  equal-length by construction now use `zip(..., strict=True)`, so a malformed pairing raises `ValueError` instead
+  of silently truncating; intended truncations (one direction in minGRU/minLSTM, incomplete n-gram windows, extra
+  trailing fields carried by some items of a collate batch) stay `strict=False`.
+- `human_readable_size` shows sizes of 1 PiB and more in TiB (`2048.00TiB`) instead of dividing once too many
+  (`2.00TiB`).
 
 ### CI
 
 - The CPU test suite also runs on Windows (`test-windows` job).
+- The Python 3.12 Linux job gates the CPU suite on line coverage (`--cov-fail-under=85`).
+- Pyright 1.1.414 in basic mode checks `nlplay/data` and `nlplay/models/pytorch/trainer.py` on the Python 3.12
+  Linux job.
 
 ## [0.1.0] - 2026-12-15
 

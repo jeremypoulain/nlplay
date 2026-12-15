@@ -102,7 +102,7 @@ def encode_cached(args, X_train, X_test, cache_dir):
     start = time.perf_counter()
     vectors = [encoder.fit_transform(X_train), encoder.transform(X_test)]
     logging.info("%s encoded train and test in %.1fs, %s", args.model, time.perf_counter() - start, settings)
-    for path, array in zip(paths, vectors):
+    for path, array in zip(paths, vectors, strict=True):
         _publish_atomically(path, lambda fh, array=array: np.save(fh, array))
     _publish_atomically(os.path.join(cache_dir, f"{args.model}_{key}.json"),
                         lambda fh: fh.write(json.dumps(settings).encode()))

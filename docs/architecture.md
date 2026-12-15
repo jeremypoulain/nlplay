@@ -116,6 +116,13 @@ extension `native_build`; the CI runs neither, so run them on a GPU when you cha
 - Arguments naming the val and test partitions are keyword-only.
 - User-visible changes get a line in `CHANGELOG.md`.
 
+## Type checking
+
+Pyright (1.1.414, basic mode, see `[tool.pyright]` in `pyproject.toml`) currently checks only `nlplay/data` and
+`nlplay/models/pytorch/trainer.py`: with the project installed, run `python -m pip install pyright==1.1.414`, then
+`pyright --pythonpath "$(python -c 'import sys; print(sys.executable)')"` (CI runs the same on the Python 3.12 job).
+More areas are added over time, and new code in a typed area must keep the check at zero errors.
+
 ## Adding a model
 
 1. Add its module under `nlplay/models/pytorch/classifiers/` or `nlplay/models/sklearn/classifiers/`, and

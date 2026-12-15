@@ -118,7 +118,8 @@ class SparseCSRDataset(Dataset):
         :param batch: list of (row index, label).
         :returns: (sparse CSR tensor of shape (batch, n_features), labels).
         """
-        rows, labels = zip(*batch)
+        # strict=False: an item may carry extra trailing fields (e.g. a weight) that zip truncates, as before
+        rows, labels = zip(*batch, strict=False)
         x = self.features[list(rows)]
         x = torch.sparse_csr_tensor(
             torch.from_numpy(x.indptr.astype(np.int64)),
@@ -642,7 +643,7 @@ class _TextTokenizer:
         # The oov_token is forced to index 1 by heading the ranked list: when it is also a fitted word,
         # its later occurrence wins the zip below, exactly as in keras_preprocessing.
         vocabulary = ([self.oov_token] if self.oov_token is not None else []) + [w for w, _ in ranked]
-        self.word_index = dict(zip(vocabulary, range(1, len(vocabulary) + 1)))
+        self.word_index = dict(zip(vocabulary, range(1, len(vocabulary) + 1), strict=True))
         self.index_word = {i: word for word, i in self.word_index.items()}
         return self
 
@@ -811,7 +812,8 @@ class NNDatasetGenerator(object):
         return NNDataset(X, y, max_seq=X.shape[1])
 
     def create_ngram_set(self, input_list, ngram_value=2):
-        return set(zip(*(input_list[i:] for i in range(ngram_value))))
+        # strict=False: the shifted slices shorten, dropping incomplete tail windows
+        return set(zip(*(input_list[i:] for i in range(ngram_value)), strict=False))
 
     def add_ngram(self, sequences, token_indice, ngram_range=2):
         new_sequences = []
@@ -859,7 +861,7 @@ class NNDatasetGenerator(object):
                     self.ngram_range = tuple(archive["ngram_range"]) if "ngram_range" in archive else (1, 1)
                     self.token_indice = {
                         tuple(map(int, key.split())): int(i)
-                        for key, i in zip(archive["ngram_keys"], archive["ngram_ids"])
+                        for key, i in zip(archive["ngram_keys"], archive["ngram_ids"], strict=False)
                     } if "ngram_keys" in archive else {}
             setattr(self, f"X_{split}", X)
             setattr(self, f"y_{split}", y)
@@ -1104,7 +1106,8 @@ class FastTextDataset(Dataset):
         :param batch: list of (feature ids, label).
         :returns: (feature ids padded to the longest text of the batch, labels).
         """
-        features, labels = zip(*batch)
+        # strict=False: an item may carry extra trailing fields (e.g. a weight) that zip truncates, as before
+        features, labels = zip(*batch, strict=False)
         x = torch.full((len(features), max(1, max(len(f) for f in features))), self.padding_idx, dtype=torch.long)
         for i, f in enumerate(features):
             x[i, : len(f)] = torch.as_tensor(f, dtype=torch.long)

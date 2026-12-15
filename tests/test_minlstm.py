@@ -17,7 +17,7 @@ def paper_minlstm(layer, x):
     weights = layer.linear.weight.chunk(2 if layer.bidirectional else 1)
     biases = layer.linear.bias.chunk(2 if layer.bidirectional else 1)
     out = []
-    for reverse, w, b in zip((False, True), weights, biases):
+    for reverse, w, b in zip((False, True), weights, biases, strict=False):
         w_f, w_i, w_h = w.chunk(3)
         b_f, b_i, b_h = b.chunk(3)
         steps = range(x.size(1) - 1, -1, -1) if reverse else range(x.size(1))
@@ -57,7 +57,8 @@ def test_layer_matches_paper_equations(scan, bidirectional):
 
     grad = torch.randn_like(h)
     params = [x, layer.linear.weight, layer.linear.bias]
-    for got, want in zip(torch.autograd.grad(h, params, grad), torch.autograd.grad(expected, params, grad)):
+    for got, want in zip(torch.autograd.grad(h, params, grad),
+                         torch.autograd.grad(expected, params, grad), strict=True):
         torch.testing.assert_close(got, want)
 
 

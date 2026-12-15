@@ -15,7 +15,7 @@ def paper_pooling(layer, x):
     n = layer.POOLING_GATES[layer.pooling]
     weights, biases = layer.conv.weight.chunk(n), layer.conv.bias.chunk(n)
     x = nn.functional.pad(x, (layer.kernel_size - 1, 0))
-    pre = [nn.functional.conv1d(x, w, b) for w, b in zip(weights, biases)]
+    pre = [nn.functional.conv1d(x, w, b) for w, b in zip(weights, biases, strict=True)]
     z = torch.tanh(pre[0])
     # Zoneout at inference, F = 1 - (1 - p)(1 - sigmoid)
     f = 1 - (1 - torch.sigmoid(pre[1])) * (1 - layer.zoneout)
@@ -49,7 +49,7 @@ def test_layer_matches_paper_equations(pooling, scan):
     params = [x, layer.conv.weight, layer.conv.bias]
     grads = torch.autograd.grad(h, params, grad)
     expected_grads = torch.autograd.grad(expected, params, grad)
-    for g, e in zip(grads, expected_grads):
+    for g, e in zip(grads, expected_grads, strict=True):
         torch.testing.assert_close(g, e)
 
 
@@ -75,7 +75,7 @@ def test_loads_checkpoints_with_one_convolution_per_gate(pooling):
     layer = QRNNLayer(6, 5, kernel_size=3, pooling=pooling).eval()
     n = layer.POOLING_GATES[pooling]
     old = {}
-    for g, w, b in zip("zfoi", layer.conv.weight.chunk(n), layer.conv.bias.chunk(n)):
+    for g, w, b in zip("zfoi", layer.conv.weight.chunk(n), layer.conv.bias.chunk(n), strict=False):
         old[f"conv_{g}.weight"], old[f"conv_{g}.bias"] = w.clone(), b.clone()
     # Old layers always had the 4 convolutions
     for g in "zfoi"[n:]:
@@ -112,7 +112,7 @@ def test_loads_a_full_legacy_dense_checkpoint_with_the_old_depth():
     for layer in (0, 1):
         for name in ("weight", "bias"):
             fused = reference.state_dict()[f"qrnn_layers.{layer}.conv.{name}"]
-            for gate, chunk in zip("zfo", fused.chunk(3)):
+            for gate, chunk in zip("zfo", fused.chunk(3), strict=True):
                 legacy[f"qrnn_layers.{layer}.conv_{gate}.{name}"] = chunk.clone()
             # Old layers always had the fourth (unused here) convolution too
             legacy[f"qrnn_layers.{layer}.conv_i.{name}"] = torch.randn_like(fused[:5])
@@ -185,5 +185,5 @@ def test_scan_methods_train_the_same():
         torch.manual_seed(2)
         model(x).sum().backward()
         grads.append([p.grad for p in model.parameters()])
-    for g, e in zip(*grads):
+    for g, e in zip(*grads, strict=True):
         torch.testing.assert_close(g, e)

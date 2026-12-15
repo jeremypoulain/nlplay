@@ -23,7 +23,7 @@ def get_pretrained_vecs(
         )
 
     # create word index dict from pretrained vectors, the last duplicate wins
-    w_index = dict(zip(words, range(len(words))))
+    w_index = dict(zip(words, range(len(words)), strict=True))
 
     # initialize embedding matrix weights
     embedding_matrix = np.random.normal(meta["mean"], meta["std"], (len(target_vocab), dim))
@@ -33,7 +33,7 @@ def get_pretrained_vecs(
     matches = [(v, w_index[k]) for k, v in target_vocab.items() if k in w_index]
     found_words = len(matches)
     if matches:
-        target_idx, source_idx = map(np.asarray, zip(*matches))
+        target_idx, source_idx = map(np.asarray, zip(*matches, strict=True))
         embedding_matrix[target_idx] = np_w_vecs[source_idx]
 
     if output_file is not None:
