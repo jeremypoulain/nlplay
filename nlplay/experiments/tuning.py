@@ -203,6 +203,8 @@ def create_study(
         a stored study with a different monitor (or a direction incompatible with it) raises ValueError instead
         of mixing scores of two metrics, while resuming with the same monitor continues the study. A study
         stored before this check existed has no monitor recorded and adopts the monitor of its first resume.
+        The check is not atomic across processes: workers sharing one storage should open a new study
+        with the same monitor, as the search scripts do with their default study names.
     """
     optuna = _optuna()
     if sampler not in SAMPLERS:

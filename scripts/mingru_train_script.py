@@ -64,13 +64,14 @@ encoder.fit(X_train)
 train_ds = SequenceDataset(encoder.encode(X_train), y_train, max_len=max_len)
 val_ds = SequenceDataset(encoder.encode(X_val), y_val, max_len=max_len)
 test_ds = SequenceDataset(encoder.encode(X_test), y_test, max_len=max_len)
+# Seed before the out-of-vocabulary GloVe rows, the embeddings and the recurrent projections are
+# initialized; the trainer reseeds for training.
+set_seed(seed)
 vecs = None
 if use_glove:
     vecs = get_pretrained_vecs(WordVectorsManager(WV.GLOVE_EN6B_100.value).get_wv_path(), encoder.vocab,
                                dim=embedding_size)
 
-# Seed before the embeddings and recurrent projections are built; the trainer reseeds for training.
-set_seed(seed)
 model = MinGRUClassifier(num_classes, encoder.vocab_size, embedding_size, hidden_size=hidden_size,
                          num_layers=num_layers, bidirectional=bidirectional, dropout=dropout, pretrained_vec=vecs)
 
