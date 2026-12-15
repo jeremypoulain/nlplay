@@ -90,7 +90,9 @@ def test_smart_accepts_binary_scores_and_constant_margins():
     scaler = fit_smart_from_scores(scores, ["neg", "pos", "pos", "pos"], classes=["neg", "pos"], max_iter=5)
     probabilities = scaler.predict_proba(scores)
     assert probabilities.shape == (4, 2)
-    np.testing.assert_allclose(probabilities.sum(axis=1), 1)
+    # predict_proba returns a float32 softmax: depending on the random initialization of the temperature
+    # net, a row can sum to 1 plus or minus one float32 ulp, which the default rtol of 1e-7 rejects.
+    np.testing.assert_allclose(probabilities.sum(axis=1), 1, rtol=1e-6)
     np.testing.assert_array_equal(probabilities.argmax(axis=1), scores > 0)
 
 

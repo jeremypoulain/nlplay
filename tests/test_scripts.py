@@ -7,6 +7,7 @@ AST, because the alternative -- running a training script -- is exactly what mus
 """
 import ast
 import importlib.util
+import logging
 import subprocess
 import sys
 from pathlib import Path
@@ -44,7 +45,15 @@ def _module_from_path(name, filename):
     # through the installed library) instead of relying on the repository root being on sys.path.
     spec = importlib.util.spec_from_file_location(name, SCRIPTS / filename)
     module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
+    # The scripts configure logging at import time (logging.basicConfig at module scope): undo any
+    # handler or level it installs so importing here cannot leak into later tests in the same worker.
+    root_logger = logging.getLogger()
+    handlers, level = root_logger.handlers[:], root_logger.level
+    try:
+        spec.loader.exec_module(module)
+    finally:
+        root_logger.handlers[:] = handlers
+        root_logger.setLevel(level)
     return module
 
 
