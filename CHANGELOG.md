@@ -3,7 +3,7 @@
 All notable changes to nlplay are documented here, following
 [Keep a Changelog](https://keepachangelog.com/) and semantic versioning.
 
-## [0.1.0] - Unreleased
+## [0.1.0] - 2026-12-15
 
 First public release on PyPI, as `nlplay-ml` (`pip install nlplay-ml`, `import nlplay`): the name `nlplay` is
 too close to an existing PyPI project for PyPI to accept it.
