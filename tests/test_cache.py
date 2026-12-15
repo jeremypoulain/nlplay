@@ -2394,3 +2394,15 @@ def test_long_regex_whose_repr_is_truncated_is_not_identified():
     assert repr(ending_x) == repr(ending_y)
     assert _stable_config_repr(ending_x) is None
     assert _stable_config_repr(ending_y) is None
+
+
+class _ConstantReprStr(str):
+    def __repr__(self):
+        return "'same'"
+
+
+def test_regex_compiled_from_a_str_subclass_is_not_identified():
+    first = re.compile(_ConstantReprStr("ab"))
+    second = re.compile(_ConstantReprStr("cd"))
+    assert _stable_config_repr(first) is None
+    assert _stable_config_repr(second) is None
