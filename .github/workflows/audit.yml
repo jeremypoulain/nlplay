@@ -23,7 +23,7 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: "3.13"
-      - name: Install nlplay with its extras (CPU torch; fasttext is left out, it builds from source)
+      - name: Install nlplay-ml with its extras (CPU torch; fasttext is left out, it builds from source)
         run: |
           python -m pip install --upgrade pip
           # Only torch comes from the PyTorch index: its dependencies resolve from PyPI, as for users, rather
@@ -33,7 +33,7 @@ jobs:
       - name: Audit the installed packages
         # Audits a frozen list rather than the environment: torch from the PyTorch index carries a local
         # version (2.x.y+cpu) that pip-audit cannot look up, so the suffix is stripped to audit the public
-        # release. nlplay itself is installed from the checkout and left out.
+        # release. nlplay-ml itself is installed from the checkout and left out.
         run: |
-          python -m pip freeze --exclude-editable | grep -viE '^nlplay([-_]ml)?( |=|@)' | sed -E 's/\+[^ ;]+//' > audit-requirements.txt
+          python -m pip freeze --exclude-editable | grep -viE '^nlplay[-_]ml( |=|@)' | sed -E 's/\+[^ ;]+//' > audit-requirements.txt
           python -m pip_audit -r audit-requirements.txt --no-deps --disable-pip --strict --progress-spinner off --desc on

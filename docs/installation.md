@@ -21,7 +21,7 @@ From a clone (development: every dependency, the test suite and the training scr
 git clone https://github.com/jeremypoulain/nlplay.git
 cd nlplay
 pip install -r requirements.txt
-pip install -e . --no-deps   # nlplay itself, editable, its dependencies came with requirements.txt
+pip install -e . --no-deps   # nlplay-ml itself, editable, its dependencies came with requirements.txt
 ```
 
 The wheel is pure Python: the SRU native kernels (`sru_cpu_impl.cpp`, `sru_cuda_kernel.cu`) are compiled on first
