@@ -13,8 +13,9 @@ too close to an existing PyPI project for PyPI to accept it.
 - Packaging: `pyproject.toml` (MIT license, `nlplay.__version__`), package data
   (`cache_config.yml`, SRU C++/CUDA sources), `LICENSE` and `NOTICE` attributions.
 - Optional extras: `nlplay-ml[hf]` (transformers, sentence-transformers, tokenizers,
-  huggingface_hub, safetensors), `nlplay-ml[tuning]` (Optuna), `nlplay-ml[fasttext]`
-  (source-only fastText), `nlplay-ml[dev]` (pytest), `nlplay-ml[all]`.
+  huggingface_hub, pyarrow, safetensors), `nlplay-ml[tuning]` (Optuna), `nlplay-ml[explore]` (cleanlab,
+  Embedding Atlas), `nlplay-ml[fasttext]` (source-only fastText), `nlplay-ml[sru]` (ninja, for the SRU kernels),
+  `nlplay-ml[dev]` (pytest, pytest-xdist, pytest-cov, ruff), `nlplay-ml[all]`.
 - GitHub Actions: CPU test suite on pull requests, trusted-publishing release on `v*` tags
   (tests and a tag/version check first), manual TestPyPI rehearsal workflow.
 - Cross-validation for the PyTorch models: `nlplay.experiments.cross_validate_torch` trains one model per
@@ -229,5 +230,5 @@ against it needs these updates:
 
 ### Documentation
 
-- Readme ready for PyPI: absolute logo URLs, `pip install nlplay-ml[...]` extras, a
-  dedicated fastText section; the to-do list moves to `ROADMAP.md`.
+- Readme ready for PyPI: absolute logo URLs, `pip install nlplay-ml[...]` extras, and the fastText build
+  notes in `docs/fasttext.md`; the to-do list moves to `ROADMAP.md`.

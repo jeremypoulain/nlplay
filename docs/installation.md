@@ -12,7 +12,7 @@ pip install "nlplay-ml[tuning]"    # Optuna hyperparameter search (nlplay.experi
 pip install "nlplay-ml[explore]"   # cleanlab label-quality scoring and Embedding Atlas error exploration
 pip install "nlplay-ml[fasttext]"  # scikit-learn FastText wrapper (source build, see [fastText](fasttext.md))
 pip install "nlplay-ml[sru]"       # ninja, for the SRU / SRU++ kernels compiled on first use
-pip install "nlplay-ml[dev]"       # pytest, pytest-cov and ruff, for the test suite and the lint
+pip install "nlplay-ml[dev]"       # pytest, pytest-xdist, pytest-cov and ruff, for the test suite and the lint
 ```
 
 From a clone (development: every dependency, the test suite and the training scripts):
