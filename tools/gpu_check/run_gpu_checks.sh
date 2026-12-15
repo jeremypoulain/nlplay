@@ -133,8 +133,10 @@ PYEOF
 # A subshell, so that set -e stops the installation at its first error without leaking into the steps
 install() (
     set -e
-    command -v uv >/dev/null || python3 -m pip install --user uv
     export PATH="$HOME/.local/bin:$PATH"
+    # Ubuntu 24.04 refuses pip installs outside a virtual environment (PEP 668); on a throwaway machine,
+    # installing uv for the user is harmless
+    command -v uv >/dev/null || python3 -m pip install --user --break-system-packages uv
     rm -rf "$WORK"; mkdir -p "$WORK"
     git clone --quiet "$REPO_URL" "$SRC"
     git -C "$SRC" checkout --quiet "$REF"
