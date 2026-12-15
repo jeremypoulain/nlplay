@@ -71,6 +71,8 @@ def _expected_native_size(model, quantized: bool):
     reports no error when a write fails (e.g. a file-size limit), so comparing the staged file size
     with this value is what detects a truncated save before anything is published. Other fastText
     versions may write another layout: the check is skipped for them rather than refusing every save.
+    It is also skipped for a model loaded from an already quantized file, whose quantized input matrix
+    fastText 0.9.2 does not expose.
     """
     try:
         if metadata.version("fasttext") != "0.9.2":
@@ -81,8 +83,11 @@ def _expected_native_size(model, quantized: bool):
         words = model.get_words()
         labels = list(model.labels)
         dim = int(model.get_dimension())
-        in_rows, in_cols = model.get_input_matrix().shape
-        out_rows, out_cols = model.get_output_matrix().shape
+        # The native buffers' shapes: get_input_matrix() would copy the whole matrix (about 800 MB
+        # with the default bucket and dim) only to read its shape. A model loaded already quantized
+        # has no dense input matrix: getInputMatrix raises and the check is skipped, see the docstring.
+        in_rows, in_cols = memoryview(model.f.getInputMatrix()).shape
+        out_rows, out_cols = memoryview(model.f.getOutputMatrix()).shape
         args = model.f.getArgs()
         if quantized and _is_quantized(model) and (bool(args.qout) or bool(args.qnorm)):
             return None

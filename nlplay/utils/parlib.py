@@ -54,15 +54,23 @@ def _funcChunkGroups(dataChunk, func, *args, **kwargs):
     return results
 
 
-def _combine_group_results(data, results: list):
+def _combine_group_results(data, results: list, keys: list):
     """
     Rebuild the output of a grouped apply, with the group keys as index.
     func(group) → DataFrame or Series with the group rows: concatenated, prefixed by the group keys
     if group_keys is True, else put back in the original row order.
     func(group) → Series of aggregates: one row per group. Anything else: one value per group.
     """
-    # size() gives the group keys index (names, MultiIndex) in the same order as the iteration
+    # size() gives the group keys index (names, MultiIndex) in the same order as the iteration. With
+    # observed=False some pandas versions list unobserved combinations there that the iteration skips:
+    # the index is then rebuilt from the iterated keys, which are the ones the results belong to.
     index = data.size().index
+    if len(index) != len(keys):
+        if isinstance(index, pd.MultiIndex):
+            index = pd.MultiIndex.from_tuples(keys, names=index.names)
+        else:
+            index = pd.Index([key[0] if isinstance(key, tuple) and len(key) == 1 else key for key in keys],
+                             name=index.name)
     first = results[0]
 
     if isinstance(first, (pd.DataFrame, pd.Series)) and all(type(r) is type(first) for r in results):
@@ -135,7 +143,9 @@ def parallelApply(data, func, numCores: int, *args, verbose: int = 0, **kwargs):
             delayed(_funcChunkGroups)(listNamesGroups[start:stop], func, *args, **kwargs)
             for start, stop in bounds
         )
-        return _combine_group_results(data, [r for chunk in listResultsChunks for r in chunk])
+        return _combine_group_results(
+            data, [r for chunk in listResultsChunks for r in chunk], [key for key, _ in listNamesGroups]
+        )
 
     # Sequences
     if isinstance(data, (list, tuple, np.ndarray, pd.Index)):

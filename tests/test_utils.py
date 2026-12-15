@@ -3,7 +3,7 @@ import pandas as pd
 import pytest
 import requests
 
-from nlplay.utils.parlib import parallelApply
+from nlplay.utils.parlib import _combine_group_results, parallelApply
 from nlplay.utils.utils import df_optimize, download_from_url, postprocess_pretrained_vecs
 
 
@@ -209,3 +209,22 @@ def test_download_complete_partial_and_full_responses(tmp_path, fake_download):
     fake_download([_FakeResponse(200, FULL, {"Content-Length": "10"})])
     assert download_from_url("http://example.test/f", fresh) == 10
     assert fresh.read_bytes() == FULL
+
+
+@pytest.mark.parametrize("by", [["a", "b"], "a"])
+def test_group_results_follow_the_iterated_keys_when_size_lists_more(by):
+    # Some pandas versions list unobserved categorical combinations in size() that iteration skips:
+    # the results must keep the keys they were computed for.
+    df = pd.DataFrame({"a": pd.Categorical(["A", "B"], categories=["A", "B", "C"]),
+                       "b": pd.Categorical(["x", "y"]), "v": [1, 2]})
+    grouped = df.groupby(by, observed=False)["v"]
+    observed = [(key, group) for key, group in grouped if len(group)]
+    keys = [key for key, _ in observed]
+    results = [pd.Series({"total": group.sum()}) for _, group in observed]
+    combined = _combine_group_results(grouped, results, keys)
+    assert combined.tolist() == [1, 2]
+    expected_keys = [("A", "x"), ("B", "y")] if isinstance(by, list) else ["A", "B"]
+    assert [key[:-1] if isinstance(by, list) else key[0] for key in combined.index] == expected_keys
+    # Scalar results take the same keys
+    scalar = _combine_group_results(grouped, [group.sum() for _, group in observed], keys)
+    assert scalar.tolist() == [1, 2] and len(scalar.index) == 2
