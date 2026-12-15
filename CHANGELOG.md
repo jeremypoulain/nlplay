@@ -175,8 +175,10 @@ First public release on PyPI.
   and `postprocess_pretrained_vecs` uses the dimension declared in a vector-file header.
 - `FastTextClassifier.save_model` writes exactly the requested path (gzipped when `compress=True`,
   recognized by contents on load) and returns it, validates the staged native file size so a truncated
-  native write raises instead of replacing a good model, and publishes the model and its labels sidecar
-  together with rollback to the previous artifacts on failure; literal `</s>` tokens and tokens starting
+  native write raises instead of replacing a good model (with fastText 0.9.2 and the plain or quantized
+  layouts the wrapper writes; the check is skipped for other fastText versions, qout/qnorm outputs and
+  models loaded already quantized), and publishes the model and its labels sidecar together, restoring
+  the previous artifacts on failure on a best-effort basis; literal `</s>` tokens and tokens starting
   with the native default label prefix are escaped in documents, `label="</s>"` is rejected before
   training, and a document with no native prediction gets a uniform probability row (and its first
   class from `predict`) instead of an error or an all-zero row.
