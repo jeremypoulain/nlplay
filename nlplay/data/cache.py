@@ -1138,6 +1138,10 @@ def _stable_config_repr(value, _seen=None, _depth=0, _repr_spelling=False):
             text = repr(value)
         except Exception:
             return None
+        if isinstance(value, re.Pattern) and repr(value.pattern) not in text:
+            # The repr of a long pattern is cut at 200 characters: two patterns differing
+            # past the cut would share a key, so such a pattern is not identified.
+            return None
         return None if _ADDRESS_RE.search(text) else text
     if inspect.ismodule(value):
         # A module built by hand (types.ModuleType(...)) is not the loaded module of its

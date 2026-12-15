@@ -2383,3 +2383,14 @@ def test_downloads_are_checked_against_their_sha256(tmp_path, monkeypatch, match
         with pytest.raises(RuntimeError, match="Checksum mismatch"):
             manager._download()
         assert not manager.get_wv_info()["is_downloaded"]
+
+
+def test_long_regex_whose_repr_is_truncated_is_not_identified():
+    short = re.compile("ab+c", re.IGNORECASE)
+    assert _stable_config_repr(short) == repr(short)
+    ending_x = re.compile("a" * 300 + "x")
+    ending_y = re.compile("a" * 300 + "y")
+    # Python cuts both reprs at the same place, so they cannot tell the two patterns apart
+    assert repr(ending_x) == repr(ending_y)
+    assert _stable_config_repr(ending_x) is None
+    assert _stable_config_repr(ending_y) is None
