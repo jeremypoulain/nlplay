@@ -1886,6 +1886,8 @@ def _convert_word_vectors(vec_file, npy_file, vocab_file, meta_file, source, chu
             del vectors
             os.replace(tmp_npy, npy_file)
     finally:
+        # Release the mapping before removing its file: Windows refuses to delete a mapped file
+        vectors = None
         if os.path.exists(tmp_npy):
             os.remove(tmp_npy)
 
