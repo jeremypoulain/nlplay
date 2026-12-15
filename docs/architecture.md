@@ -80,8 +80,9 @@ Kernels that allocate with `new_empty` / `torch::empty` must write every element
 ## Data cache
 
 Sources are pinned in `nlplay/config/cache_config.yml`: a Hugging Face commit (`revision`) for each Hub dataset,
-a `sha256` for each word-vector file. The cache lives under `~/nlplay_data_cache` (`NLPLAY_CACHE_DIR` overrides
-it):
+a `sha256` for each word-vector file, except the per-language fastText Wikipedia vectors
+(`FASTTEXT_XXWIKI_300`), which have no recorded hash. The cache lives under `~/nlplay_data_cache`
+(`NLPLAY_CACHE_DIR` overrides it):
 
 ```
 <cache>/<DATASET>/.current-<identity>     text file naming the current generation

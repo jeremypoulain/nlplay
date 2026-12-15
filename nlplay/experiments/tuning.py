@@ -108,9 +108,18 @@ def make_objective(
         try:
             trainer.train_evaluate(seed=seed, check_dl=False,
                                    epoch_callback=pruning_callback(trial) if prune else None)
+        except Exception:
+            if keep_checkpoints and os.path.isfile(trainer.checkpoint_path):
+                try:
+                    trial.set_user_attr("checkpoint_path", trainer.checkpoint_path)
+                except Exception:
+                    pass
+            raise
         finally:
             if not keep_checkpoints and os.path.isfile(trainer.checkpoint_path):
                 os.remove(trainer.checkpoint_path)
+        if keep_checkpoints and os.path.isfile(trainer.checkpoint_path):
+            trial.set_user_attr("checkpoint_path", trainer.checkpoint_path)
         trial.set_user_attr("best_epoch", trainer.best_epoch)
         trial.set_user_attr("epochs_run", len(trainer.history))
         trial.set_user_attr("train_seconds", sum(e["train_seconds"] for e in trainer.history))

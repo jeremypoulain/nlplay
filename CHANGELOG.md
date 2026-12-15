@@ -9,6 +9,23 @@ All notable changes to nlplay are documented here, following
 
 - `CacheManager.size()` names nested entries with `/` on every OS (`preprocessed/IMDB`), as on Linux, instead
   of the Windows separator.
+- Preprocessed-csv cache keys identify more of a cleaner's configuration: dataclass fields hidden by
+  `repr=False` and other object state (`__dict__`/`__slots__`) are rendered explicitly instead of trusting
+  a repr, objects of native or unknown types (tensors, `io.StringIO`, `operator.itemgetter`) make the cleaner
+  uncacheable instead of being reused from cache, a `functools.partial` target, a captured function and a
+  class or enum defined inside a function are identified by their closure, defaults and state recursively,
+  attributes set on a function are included, and a `defaultdict`'s `default_factory` is part of the key.
+  Cleaners whose configuration was already identified completely keep their previous cache keys. Still not
+  tracked: the defaults of a module-level function captured by a cleaner if changed at run time, and edits
+  to the source of a helper module (pass `force_rebuild=True` after such a change).
+- Removing a stale preprocessed copy now also requires its recorded `text_col`, `header`, `sep` and
+  `encoding` to match the new call, so copies made with different reading arguments are kept; a copy
+  whose metadata does not record them is never removed.
+- The PyTorch tuning objective records each trial's `checkpoint_path` user attribute when
+  `keep_checkpoints=True` and the checkpoint file exists, failed trials included (nothing is recorded when
+  checkpoints are deleted, as by default).
+- Loading word vectors in memory for a read-only source allocates only the rows the parser keeps, so
+  blank lines in the file no longer inflate the allocation behind the returned vectors.
 
 ### CI
 

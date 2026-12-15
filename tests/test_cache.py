@@ -1,18 +1,25 @@
+import dataclasses
+import enum
 import functools
 import hashlib
 import importlib.util
+import io
+import json
 import logging
+import operator
 import os
 import re
 import shutil
 import tarfile
-from collections import OrderedDict
+import types
+from collections import OrderedDict, defaultdict
 from pathlib import Path
 from zipfile import ZipFile
 
 import numpy as np
 import pandas as pd
 import pytest
+import torch
 
 from nlplay.data.cache import (
     CACHE_DIR_ENV,
@@ -22,12 +29,18 @@ from nlplay.data.cache import (
     CacheManager,
     DSManager,
     WordVectorsManager,
+    _callable_config_parts,
+    _file_signature,
+    _func_signature,
     _join_text_columns,
+    _load_word_vectors_in_memory,
+    _stable_config_repr,
     get_cache_folder,
     load_word_vectors,
     preprocess_csv,
 )
 from nlplay.features.fasttext_features import read_word_vectors
+from nlplay.features.text_cleaner import base_cleaner
 from nlplay.models.pytorch.pretrained import get_pretrained_vecs
 from nlplay.utils.utils import read_config
 
@@ -77,6 +90,78 @@ class PrivateSlotCleaner:
 
     def __call__(self, text):
         return self.__prefix + text
+
+
+@dataclasses.dataclass
+class ReprHiddenConfig:
+    """A configuration whose only field its generated repr hides."""
+
+    prefix: str = dataclasses.field(repr=False)
+
+
+@dataclasses.dataclass
+class ReprVisibleConfig:
+    prefix: str
+
+
+@dataclasses.dataclass(slots=True)
+class SlottedReprHiddenConfig:
+    prefix: str = dataclasses.field(repr=False)
+
+
+@dataclasses.dataclass(frozen=True)
+class FrozenConfig:
+    prefix: str
+
+
+@dataclasses.dataclass(frozen=True, slots=True)
+class FrozenSlottedConfig:
+    prefix: str
+
+
+@dataclasses.dataclass(order=True)
+class OrderedConfig:
+    prefix: str
+
+
+class ConfiguredCleaner:
+    """A callable instance holding its configuration in an attribute."""
+
+    def __init__(self, config):
+        self.config = config
+
+    def __call__(self, text):
+        return self.config.prefix + text
+
+
+class PrefixEnum(enum.Enum):
+    A = "a:"
+    B = "b:"
+
+
+class ExtraAttrEnum(enum.Enum):
+    """An enum whose members carry an attribute their repr does not show."""
+
+    def __new__(cls, value, suffix):
+        obj = object.__new__(cls)
+        obj._value_ = value
+        obj.suffix = suffix
+        return obj
+
+    A = ("a:", "1")
+    B = ("b:", "2")
+
+
+@dataclasses.dataclass
+class MethodConfig:
+    prefix: str
+
+    def get(self):
+        return self.prefix
+
+
+def attribute_cleaner(text):
+    return attribute_cleaner.prefix + text
 
 
 FAIL_CLEANER = {"fail": False}
@@ -285,6 +370,594 @@ def test_failed_preprocess_rebuild_keeps_the_last_successful_csv(tmp_path):
     new_out = preprocess_csv(src, sometimes_failing_cleaner, text_col=0, ncore=1, cache_dir=cache_dir)
     assert new_out != out and pd.read_csv(new_out)["text"].tolist() == ["XYZ"]
     assert not os.path.exists(out) and not os.path.exists(meta_file)
+
+
+def test_ordinary_cleaner_cache_keys_are_unchanged():
+    # These values were computed with the cache-key code before the identity fixes: cleaners
+    # whose configuration was already identified completely must keep exactly these keys, so
+    # their existing cached files are reused. Only the module name of the test-module cleaners
+    # is taken from the objects themselves, as it depends on how this module was imported.
+    name, func_hash, config_hash = _func_signature(base_cleaner)
+    assert (name, config_hash) == (
+        "nlplay.features.text_cleaner.base_cleaner",
+        "da39a3ee5e6b4b0d3255bfef95601890afd80709",
+    )
+    assert func_hash is not None and _callable_config_parts(base_cleaner) == ([], True)
+    assert _func_signature(str.upper) == (
+        "builtins.str.upper",
+        "4171058404b56153c41eefc5e669b3638584ae3a",
+        "b062630eede2f03a520ade4a4490ad33b4213205",
+    )
+    assert _callable_config_parts(upper_cleaner) == ([], True)
+    assert _callable_config_parts(prefix_cleaner) == (["defaults=('')"], True)
+    assert _callable_config_parts(functools.partial(prefix_cleaner, prefix="a:")) == (
+        [
+            f"partial_func=<function {prefix_cleaner.__module__}.prefix_cleaner>",
+            "partial_args=()",
+            "partial_keywords={'prefix': 'a:'}",
+        ],
+        True,
+    )
+    assert _callable_config_parts(PrefixCleaner("a:")) == (
+        [f"type=<class {PrefixCleaner.__module__}.PrefixCleaner>", "state={'prefix': 'a:'}"],
+        True,
+    )
+    assert _callable_config_parts(SlottedPrefixer("a:").clean) == (
+        [
+            f"self_type=<class {SlottedPrefixer.__module__}.SlottedPrefixer>",
+            "self_slots={'SlottedPrefixer.prefix': 'a:'}",
+        ],
+        True,
+    )
+
+    def make_cleaner(prefix):
+        def clean(text):
+            return prefix + text
+
+        return clean
+
+    assert _callable_config_parts(make_cleaner("a:")) == (["closure=('a:')"], True)
+    assert _stable_config_repr("a:") == "'a:'"
+    assert _stable_config_repr(3) == "3"
+    assert _stable_config_repr(None) == "None"
+    assert _stable_config_repr(PrefixEnum.A) == "<PrefixEnum.A: 'a:'>"
+    assert _stable_config_repr(["a", "b"]) == "['a', 'b']"
+    assert _stable_config_repr({"h": "j"}) == "{'h': 'j'}"
+    assert _stable_config_repr({"b", "a"}) == "set({'a', 'b'})"
+    assert _stable_config_repr(OrderedDict([("a", 1)])) == "collections.OrderedDict{'a': 1}"
+    assert _stable_config_repr(prefix_cleaner) == f"<function {prefix_cleaner.__module__}.prefix_cleaner>"
+    assert _stable_config_repr(len) == "<built-in function len>"
+    assert _stable_config_repr(str.upper) == "<method 'upper' of 'str' objects>"
+    # Dataclasses whose fields are all shown keep their generated repr as rendering, including the
+    # frozen, slotted and ordered ones, whose decorator adds methods of its own (and __replace__ on 3.13)
+    for config in (ReprVisibleConfig("a:"), FrozenConfig("a:"), FrozenSlottedConfig("a:"), OrderedConfig("a:")):
+        assert _stable_config_repr(config) == repr(config)
+
+
+def test_preprocess_csv_distinguishes_configuration_hidden_by_repr(tmp_path):
+    src = _write_csv(tmp_path / "data" / "train.csv", [["hello", 0]], header=["text", "label"])
+    cache_dir = tmp_path / "cache"
+
+    def run(cleaner):
+        out = preprocess_csv(src, cleaner, text_col=0, ncore=1, cache_dir=cache_dir)
+        return out, pd.read_csv(out)["text"].tolist()
+
+    # A field declared repr=False is still configuration, also in a slotted dataclass and when
+    # the dataclass itself is captured; a visible dataclass (the neighbouring case) keeps working.
+    for config_a, config_b in (
+        (ReprHiddenConfig("a:"), ReprHiddenConfig("b:")),
+        (SlottedReprHiddenConfig("a:"), SlottedReprHiddenConfig("b:")),
+        (ReprVisibleConfig("a:"), ReprVisibleConfig("b:")),
+    ):
+        out_a, texts_a = run(ConfiguredCleaner(config_a))
+        out_b, texts_b = run(ConfiguredCleaner(config_b))
+        assert texts_a == ["a:hello"] and texts_b == ["b:hello"]
+        assert out_a != out_b and os.path.exists(out_a)
+        # The same configuration in a fresh instance is an ordinary cache hit.
+        assert run(ConfiguredCleaner(config_b))[0] == out_b
+
+    def make_captured(config):
+        def clean(text):
+            return config.prefix + text
+
+        return clean
+
+    out_a, texts_a = run(make_captured(ReprHiddenConfig("a:")))
+    out_b, texts_b = run(make_captured(ReprHiddenConfig("b:")))
+    assert texts_a == ["a:hello"] and texts_b == ["b:hello"] and out_a != out_b
+    assert run(make_captured(ReprHiddenConfig("b:")))[0] == out_b
+
+    # An object whose state is in its __dict__ is identified by that state even when its
+    # __repr__ hides it, whether captured or holding the configuration of another cleaner.
+    class HiddenRepr:
+        def __init__(self, prefix):
+            self.prefix = prefix
+
+        def __repr__(self):
+            return "HiddenRepr()"
+
+    out_a, texts_a = run(make_captured(HiddenRepr("a:")))
+    out_b, texts_b = run(make_captured(HiddenRepr("b:")))
+    assert texts_a == ["a:hello"] and texts_b == ["b:hello"] and out_a != out_b
+    assert run(make_captured(HiddenRepr("b:")))[0] == out_b
+
+    def make_mapped(fn):
+        def clean(text):
+            return fn(text)
+
+        return clean
+
+    out_a, texts_a = run(make_mapped(PrefixCleaner("a:")))
+    out_b, texts_b = run(make_mapped(PrefixCleaner("b:")))
+    assert texts_a == ["a:hello"] and texts_b == ["b:hello"] and out_a != out_b
+    assert run(make_mapped(PrefixCleaner("b:")))[0] == out_b
+
+    # A callable instance of a factory-defined class stores no state of its own: the prefix
+    # lives in the closure of its __call__, so that closure is part of its identification.
+    def make_factory_instance(prefix):
+        class FactoryCleaner:
+            def __call__(self, text):
+                return prefix + text
+
+        return FactoryCleaner()
+
+    out_a, texts_a = run(make_mapped(make_factory_instance("a:")))
+    out_b, texts_b = run(make_mapped(make_factory_instance("b:")))
+    assert texts_a == ["a:hello"] and texts_b == ["b:hello"] and out_a != out_b
+    assert run(make_mapped(make_factory_instance("b:")))[0] == out_b
+
+    # A value with no readable state is not identified by a harmless-looking repr either.
+    assert _stable_config_repr(object()) is None
+    assert _stable_config_repr(re.compile("hello")) is None
+    assert _stable_config_repr(PrefixEnum.A) == "<PrefixEnum.A: 'a:'>"
+
+
+def test_preprocess_csv_distinguishes_partial_targets_recursively(tmp_path):
+    src = _write_csv(tmp_path / "data" / "train.csv", [["hello", 0]], header=["text", "label"])
+    cache_dir = tmp_path / "cache"
+
+    def run(cleaner):
+        out = preprocess_csv(src, cleaner, text_col=0, ncore=1, cache_dir=cache_dir)
+        return out, pd.read_csv(out)["text"].tolist()
+
+    def make_cleaner(prefix):
+        def clean(text):
+            return prefix + text
+
+        return clean
+
+    for cleaner_a, cleaner_b in (
+        (functools.partial(make_cleaner("a:")), functools.partial(make_cleaner("b:"))),
+        (functools.partial(SlottedPrefixer("a:").clean), functools.partial(SlottedPrefixer("b:").clean)),
+        (functools.partial(PrefixCleaner("a:")), functools.partial(PrefixCleaner("b:"))),
+        (functools.partial(functools.partial(make_cleaner("a:"))), functools.partial(functools.partial(make_cleaner("b:")))),
+    ):
+        out_a, texts_a = run(cleaner_a)
+        out_b, texts_b = run(cleaner_b)
+        assert texts_a == ["a:hello"] and texts_b == ["b:hello"] and out_a != out_b
+
+    # A partial of a bound built-in method carries its owner's value, cache hits included.
+    out_a, texts_a = run(functools.partial({"hello": "a:hello"}.get))
+    out_b, texts_b = run(functools.partial({"hello": "b:hello"}.get))
+    assert texts_a == ["a:hello"] and texts_b == ["b:hello"] and out_a != out_b
+    assert run(functools.partial({"hello": "b:hello"}.get))[0] == out_b
+
+
+def test_preprocess_csv_distinguishes_captured_function_configuration(tmp_path):
+    src = _write_csv(tmp_path / "data" / "train.csv", [["hello", 0]], header=["text", "label"])
+    cache_dir = tmp_path / "cache"
+
+    def run(cleaner):
+        out = preprocess_csv(src, cleaner, text_col=0, ncore=1, cache_dir=cache_dir)
+        return out, pd.read_csv(out)["text"].tolist()
+
+    def make_mapped(fn):
+        def clean(text):
+            return fn(text)
+
+        return clean
+
+    def make_prefix(prefix):
+        return lambda text: prefix + text
+
+    def make_defaulted(prefix):
+        def clean(text, prefix=prefix):
+            return prefix + text
+
+        return clean
+
+    def make_kwdefaulted(prefix):
+        def clean(text, *, prefix=prefix):
+            return prefix + text
+
+        return clean
+
+    for captured_a, captured_b in (
+        (make_prefix("a:"), make_prefix("b:")),
+        (make_defaulted("a:"), make_defaulted("b:")),
+        (make_kwdefaulted("a:"), make_kwdefaulted("b:")),
+        (functools.partial(make_prefix("a:")), functools.partial(make_prefix("b:"))),
+        (SlottedPrefixer("a:").clean, SlottedPrefixer("b:").clean),
+    ):
+        out_a, texts_a = run(make_mapped(captured_a))
+        out_b, texts_b = run(make_mapped(captured_b))
+        assert texts_a == ["a:hello"] and texts_b == ["b:hello"] and out_a != out_b
+        # The same captured configuration again is a cache hit.
+        assert run(make_mapped(captured_b))[0] == out_b
+
+    # Neighbouring case that already worked: captured lambdas differing only in code.
+    out_lower, texts_lower = run(make_mapped(lambda text: text.lower()))
+    out_upper, texts_upper = run(make_mapped(lambda text: text.upper()))
+    assert texts_lower == ["hello"] and texts_upper == ["HELLO"] and out_lower != out_upper
+
+    # A cleaner capturing itself cannot be identified (its configuration rendering is cyclic):
+    # it is cleaned afresh into its own file each time, never an exception from the cache code.
+    def make_self_capturing():
+        box = {}
+
+        def clean(text):
+            return ("s:" + text) if box.get("fn") is clean else text
+
+        box["fn"] = clean
+        return clean
+
+    first, texts_first = run(make_self_capturing())
+    second, texts_second = run(make_self_capturing())
+    assert first != second and texts_first == texts_second == ["s:hello"]
+
+    # Mutually referencing captured objects are likewise unidentifiable, with correct output.
+    class Node:
+        def __init__(self, prefix):
+            self.prefix = prefix
+            self.other = None
+
+    def make_mutual(prefix):
+        node, other = Node(prefix), Node("other:")
+        node.other, other.other = other, node
+
+        def clean(text):
+            return node.prefix + text
+
+        return clean
+
+    first, texts_first = run(make_mutual("a:"))
+    second, texts_second = run(make_mutual("a:"))
+    assert first != second and texts_first == texts_second == ["a:hello"]
+
+    # An empty closure cell and nesting past the depth limit are unidentifiable values, not errors.
+    def make_empty_cell():
+        value = "a:"
+
+        def clean(text):
+            return value + text
+
+        def clear():
+            nonlocal value
+            del value
+
+        clear()
+        return clean
+
+    assert _stable_config_repr(make_empty_cell()) is None
+    assert _func_signature(make_empty_cell())[1:] == (None, None)
+    deep = "a:"
+    for _ in range(20):
+        deep = [deep]
+    assert _stable_config_repr(deep) is None
+    cyclic = []
+    cyclic.append(cyclic)
+    assert _stable_config_repr(cyclic) is None
+
+
+def test_preprocess_csv_distinguishes_defaultdict_factories(tmp_path):
+    src = _write_csv(tmp_path / "data" / "train.csv", [["hello", 0]], header=["text", "label"])
+    cache_dir = tmp_path / "cache"
+
+    def run(cleaner):
+        out = preprocess_csv(src, cleaner, text_col=0, ncore=1, cache_dir=cache_dir)
+        return out, pd.read_csv(out)["text"].tolist()
+
+    def make_by_factory(factory):
+        table = defaultdict(factory)
+
+        def clean(text):
+            return table.default_factory.__name__ + ":" + text
+
+        return clean
+
+    out_list, texts_list = run(make_by_factory(list))
+    out_set, texts_set = run(make_by_factory(set))
+    assert texts_list == ["list:hello"] and texts_set == ["set:hello"] and out_list != out_set
+    assert run(make_by_factory(list))[0] == out_list
+
+    # A factory that is itself a closure distinguishes by what it captures.
+    def make_lambda_factory(prefix):
+        table = defaultdict(lambda: [prefix])
+
+        def clean(text):
+            return table["missing"][0] + text
+
+        return clean
+
+    out_a, texts_a = run(make_lambda_factory("a:"))
+    out_b, texts_b = run(make_lambda_factory("b:"))
+    assert texts_a == ["a:hello"] and texts_b == ["b:hello"] and out_a != out_b
+    assert run(make_lambda_factory("b:"))[0] == out_b
+
+    assert _stable_config_repr(defaultdict(list)) == (
+        "collections.defaultdict(default_factory=<class builtins.list>){}"
+    )
+    assert _stable_config_repr(defaultdict(set)) == (
+        "collections.defaultdict(default_factory=<class builtins.set>){}"
+    )
+
+
+def test_preprocess_csv_distinguishes_factory_defined_classes(tmp_path):
+    src = _write_csv(tmp_path / "data" / "train.csv", [["hello", 0]], header=["text", "label"])
+    cache_dir = tmp_path / "cache"
+
+    def run(cleaner):
+        out = preprocess_csv(src, cleaner, text_col=0, ncore=1, cache_dir=cache_dir)
+        return out, pd.read_csv(out)["text"].tolist()
+
+    # A callable instance of a factory-defined class, used directly: its __call__ closes over
+    # the prefix and the instance itself stores nothing.
+    def make_instance(prefix):
+        class FactoryCleaner:
+            def __call__(self, text):
+                return prefix + text
+
+        return FactoryCleaner()
+
+    out_a, texts_a = run(make_instance("a:"))
+    out_b, texts_b = run(make_instance("b:"))
+    assert texts_a == ["a:hello"] and texts_b == ["b:hello"] and out_a != out_b
+    assert run(make_instance("b:"))[0] == out_b
+
+    # A bound method whose owner reads a class attribute set from the factory variable.
+    def make_bound(prefix):
+        class ClassAttrCleaner:
+            prefix_attr = prefix
+
+            def clean(self, text):
+                return self.prefix_attr + text
+
+        return ClassAttrCleaner().clean
+
+    out_a, texts_a = run(make_bound("a:"))
+    out_b, texts_b = run(make_bound("b:"))
+    assert texts_a == ["a:hello"] and texts_b == ["b:hello"] and out_a != out_b
+    assert run(make_bound("b:"))[0] == out_b
+
+    # The factory-defined class itself, captured by a wrapper cleaner.
+    def make_class(prefix):
+        class FactoryConfig:
+            @classmethod
+            def clean(cls, text):
+                return prefix + text
+
+        return FactoryConfig
+
+    def make_class_wrapper(prefix):
+        config = make_class(prefix)
+
+        def clean(text):
+            return config.clean(text)
+
+        return clean
+
+    out_a, texts_a = run(make_class_wrapper("a:"))
+    out_b, texts_b = run(make_class_wrapper("b:"))
+    assert texts_a == ["a:hello"] and texts_b == ["b:hello"] and out_a != out_b
+
+    # A factory-defined dataclass whose methods close over the prefix, used directly and captured.
+    def make_dataclass(prefix):
+        @dataclasses.dataclass
+        class FactoryDataclass:
+            name: str = "x"
+
+            def __call__(self, text):
+                return prefix + self.name + text
+
+        return FactoryDataclass()
+
+    out_a, texts_a = run(make_dataclass("a:"))
+    out_b, texts_b = run(make_dataclass("b:"))
+    assert texts_a == ["a:xhello"] and texts_b == ["b:xhello"] and out_a != out_b
+
+    # Neighbouring case: a module-level dataclass with a custom method keeps working and caching.
+    def make_method_wrapper(prefix):
+        config = MethodConfig(prefix)
+
+        def clean(text):
+            return config.get() + text
+
+        return clean
+
+    out_a, texts_a = run(make_method_wrapper("a:"))
+    out_b, texts_b = run(make_method_wrapper("b:"))
+    assert texts_a == ["a:hello"] and texts_b == ["b:hello"] and out_a != out_b
+    assert run(make_method_wrapper("b:"))[0] == out_b
+
+
+def test_function_attributes_are_part_of_the_configuration(tmp_path):
+    src = _write_csv(tmp_path / "data" / "train.csv", [["hello", 0]], header=["text", "label"])
+    cache_dir = tmp_path / "cache"
+
+    def run(cleaner):
+        out = preprocess_csv(src, cleaner, text_col=0, ncore=1, cache_dir=cache_dir)
+        return out, pd.read_csv(out)["text"].tolist()
+
+    attribute_cleaner.prefix = "a:"
+    try:
+        out_a, texts_a = run(attribute_cleaner)
+        attribute_cleaner.prefix = "b:"
+        out_b, texts_b = run(attribute_cleaner)
+        assert texts_a == ["a:hello"] and texts_b == ["b:hello"] and out_a != out_b
+        assert run(attribute_cleaner)[0] == out_b
+        attribute_cleaner.prefix = "a:"
+        assert run(attribute_cleaner)[0] == out_a
+
+        def make_mapped(fn):
+            def clean(text):
+                return fn(text)
+
+            return clean
+
+        out_cap_a, _ = run(make_mapped(attribute_cleaner))
+        attribute_cleaner.prefix = "b:"
+        out_cap_b, texts_cap_b = run(make_mapped(attribute_cleaner))
+        assert texts_cap_b == ["b:hello"] and out_cap_b != out_cap_a
+    finally:
+        attribute_cleaner.prefix = "a:"
+
+
+def test_hidden_subclass_and_native_state_is_unidentifiable():
+    class SlotList(list):
+        __slots__ = ("extra",)
+
+    class SlotDict(dict):
+        __slots__ = ("extra",)
+
+    class SlotSet(set):
+        __slots__ = ("extra",)
+
+    class SlotDefaultDict(defaultdict):
+        __slots__ = ("extra",)
+
+    def with_extra(obj, extra):
+        obj.extra = extra
+        return obj
+
+    for value_a, value_b in (
+        (with_extra(SlotList(["x"]), "a"), with_extra(SlotList(["x"]), "b")),
+        (with_extra(SlotDict({"x": 1}), "a"), with_extra(SlotDict({"x": 1}), "b")),
+        (with_extra(SlotSet([1]), "a"), with_extra(SlotSet([1]), "b")),
+        (with_extra(SlotDefaultDict(list, {"x": 1}), "a"), with_extra(SlotDefaultDict(list, {"x": 1}), "b")),
+    ):
+        assert _stable_config_repr(value_a) is None and _stable_config_repr(value_b) is None
+
+    class ExtraStr(str):
+        pass
+
+    class ExtraInt(int):
+        pass
+
+    assert _stable_config_repr(with_extra(ExtraStr("x"), "a")) is None
+    assert _stable_config_repr(with_extra(ExtraInt(1), "a")) is None
+
+    class MyPartial(functools.partial):
+        pass
+
+    assert _stable_config_repr(MyPartial(prefix_cleaner, prefix="a:")) is None
+    assert _func_signature(MyPartial(prefix_cleaner, prefix="a:"))[1:] == (None, None)
+
+    # Native state behind an empty __dict__ (a StringIO buffer, a tensor's data) and a native
+    # callable instance's hidden argument (itemgetter) cannot be identified by type and dict.
+    assert _stable_config_repr(io.StringIO("a")) is None
+    assert _stable_config_repr(io.StringIO("b")) is None
+    assert _func_signature(io.StringIO("a").getvalue)[1:] == (None, None)
+    assert _stable_config_repr(torch.tensor([1])) is None
+    assert _stable_config_repr(torch.tensor([2])) is None
+    assert _func_signature(operator.itemgetter("a"))[1:] == (None, None)
+
+    def make_enum(suffix):
+        class FactoryEnum(enum.Enum):
+            A = "a:"
+
+            def get(self):
+                return suffix + self.value
+
+        return FactoryEnum.A
+
+    assert _stable_config_repr(make_enum("1")) is None
+    assert _stable_config_repr(ExtraAttrEnum.A) is None
+
+    # Neighbouring cases that stay identifiable: a plain attribute bag and a slotted dataclass.
+    assert _stable_config_repr(types.SimpleNamespace(x="a")) != _stable_config_repr(types.SimpleNamespace(x="b"))
+    assert _stable_config_repr(SlottedReprHiddenConfig("a:")) != _stable_config_repr(SlottedReprHiddenConfig("b:"))
+
+
+def test_deeply_nested_code_constants_are_unidentifiable():
+    def clean(text):
+        return text
+
+    deep = "a:"
+    for _ in range(5000):
+        deep = (deep,)
+    nested = types.FunctionType(clean.__code__.replace(co_consts=(deep,)), {}, "clean")
+    nested.__qualname__ = "make.<locals>.clean"
+    nested.__module__ = __name__
+    assert _stable_config_repr(nested) is None
+    assert _func_signature(nested)[1:] == (None, None)
+
+
+def test_preprocess_csv_stale_cleanup_respects_reading_arguments(tmp_path):
+    cache_dir = tmp_path / "cache"
+
+    # text_col is part of the cache key: cleaning the other column must not delete this copy.
+    src = _write_csv(tmp_path / "pairs.csv", [["x", "y", 0]], header=["a", "b", "label"])
+    out0 = preprocess_csv(src, upper_cleaner, text_col=0, ncore=1, cache_dir=cache_dir)
+    out1 = preprocess_csv(src, upper_cleaner, text_col=1, ncore=1, cache_dir=cache_dir)
+    assert out0 != out1 and os.path.exists(out0) and os.path.exists(out1)
+    assert pd.read_csv(out0).values.tolist() == [["X", "y", 0]]
+    assert pd.read_csv(out1).values.tolist() == [["x", "Y", 0]]
+
+    # sep
+    semi = tmp_path / "semi.csv"
+    semi.write_text("text;label\nhello;0\n", encoding="utf8")
+    out_semi = preprocess_csv(semi, upper_cleaner, text_col=0, sep=";", ncore=1, cache_dir=cache_dir)
+    out_comma = preprocess_csv(semi, upper_cleaner, text_col=0, sep=",", ncore=1, cache_dir=cache_dir)
+    assert out_semi != out_comma and os.path.exists(out_semi) and os.path.exists(out_comma)
+
+    # header
+    nohead = tmp_path / "nohead.csv"
+    nohead.write_text("hello,0\n", encoding="utf8")
+    out_nohead = preprocess_csv(nohead, upper_cleaner, text_col=0, header=None, ncore=1, cache_dir=cache_dir)
+    nohead.write_text("hello,0\nbye,1\n", encoding="utf8")
+    out_head = preprocess_csv(nohead, upper_cleaner, text_col=0, header=0, ncore=1, cache_dir=cache_dir)
+    assert out_nohead != out_head and os.path.exists(out_nohead)
+
+    # encoding
+    enc = tmp_path / "enc.csv"
+    enc.write_text("text,label\nhello,0\n", encoding="utf8")
+    out_utf8 = preprocess_csv(enc, upper_cleaner, text_col=0, encoding="utf8", ncore=1, cache_dir=cache_dir)
+    enc.write_text("text,label\nbye,0\n", encoding="utf8")
+    out_latin = preprocess_csv(enc, upper_cleaner, text_col=0, encoding="latin-1", ncore=1, cache_dir=cache_dir)
+    assert out_utf8 != out_latin and os.path.exists(out_utf8) and os.path.exists(out_latin)
+
+
+def test_preprocess_csv_keeps_copies_whose_metadata_lacks_reading_arguments(tmp_path):
+    src = _write_csv(tmp_path / "data" / "train.csv", [["hello", 0]], header=["text", "label"])
+    cache_dir = tmp_path / "cache"
+    first = preprocess_csv(src, upper_cleaner, text_col=0, ncore=1, cache_dir=cache_dir)
+
+    # Simulate a metadata file written before the reading arguments were recorded in it.
+    meta_path = Path(first + ".json")
+    meta = json.loads(meta_path.read_text(encoding="utf8"))
+    for key in ("text_col", "header", "sep", "encoding"):
+        meta.pop(key, None)
+    meta_path.write_text(json.dumps(meta), encoding="utf8")
+
+    _write_csv(tmp_path / "data" / "train.csv", [["bye", 0]], header=["text", "label"])
+    second = preprocess_csv(src, upper_cleaner, text_col=0, ncore=1, cache_dir=cache_dir)
+    assert second != first and pd.read_csv(second)["text"].tolist() == ["BYE"]
+    # Its arguments cannot be shown to be the same, so it is kept rather than deleted.
+    assert os.path.exists(first) and meta_path.exists()
+
+    # Neighbouring case: a copy whose metadata does record the same arguments is still dropped
+    # when the source changes.
+    _write_csv(tmp_path / "data" / "train.csv", [["again", 0]], header=["text", "label"])
+    third = preprocess_csv(src, upper_cleaner, text_col=0, ncore=1, cache_dir=cache_dir)
+    assert third != second and not os.path.exists(second) and os.path.exists(first)
+
+    # A metadata file of the wrong shape entirely is kept too, and cannot fail the rebuild.
+    fake_csv = cache_dir / "train.deadbeef.csv"
+    fake_csv.write_text("x", encoding="utf8")
+    Path(str(fake_csv) + ".json").write_text(json.dumps({"source": ["not", "a", "dict"]}), encoding="utf8")
+    _write_csv(tmp_path / "data" / "train.csv", [["last", 0]], header=["text", "label"])
+    fourth = preprocess_csv(src, upper_cleaner, text_col=0, ncore=1, cache_dir=cache_dir)
+    assert pd.read_csv(fourth)["text"].tolist() == ["LAST"] and fake_csv.exists()
 
 
 def test_partition_paths_with_preprocess_func(tmp_path):
@@ -817,6 +1490,70 @@ def test_read_only_word_vectors_infer_the_dimension_like_the_conversion(tmp_path
     assert words == expected[0] == expected_words
     np.testing.assert_array_equal(vectors, np.asarray(expected[1]))
     assert meta["dim"] == expected[2]["dim"] == 3
+
+@pytest.mark.parametrize("chunk_size", [1, 2, 50000])
+@pytest.mark.parametrize(
+    "text, expected_words",
+    [
+        # Header file with blank lines at the start of the data, in the middle and at the end
+        ("3 2\n\nhello 1 2\n\nworld 3 4\n\nlast 5 6\n\n", ["hello", "world", "last"]),
+        # Headerless file with blank lines in the middle and at the end, and a wordless line
+        ("hello 1 2\n\n 9 9\nworld 3 4\n\n", ["hello", "world"]),
+        # Headerless file whose token contains a space, with a blank line after it
+        ("new york 1 2\n\nhello 3 4\n", ["new york", "hello"]),
+    ],
+)
+def test_load_word_vectors_in_memory_allocates_only_kept_rows(tmp_path, chunk_size, text, expected_words):
+    # The returned array must be exactly the kept rows: no allocation sized by blank lines
+    # (which the parser skips) may stay alive behind a slice of it.
+    vec_file = tmp_path / "vec.txt"
+    vec_file.write_text(text, encoding="utf8")
+    words, vectors, meta = _load_word_vectors_in_memory(
+        str(vec_file), _file_signature(vec_file), chunk_size=chunk_size
+    )
+    assert words == expected_words
+    assert vectors.shape == (len(expected_words), meta["dim"])
+    assert vectors.base is None
+    assert meta["count"] == len(expected_words)
+
+
+def test_load_word_vectors_in_memory_still_validates_rows(tmp_path):
+    # Neighbouring cases: a row with the wrong number of values still raises (with its physical
+    # line number, blank lines included), and a headerless file starting with a blank line still
+    # has no first row to infer its dimension from.
+    bad_file = tmp_path / "bad.txt"
+    bad_file.write_text("hello 1 2\n\n\nbad 3\n", encoding="utf8")
+    with pytest.raises(ValueError, match="Line 4"):
+        _load_word_vectors_in_memory(str(bad_file), _file_signature(bad_file))
+
+    blank_start = tmp_path / "blank_start.txt"
+    blank_start.write_text("\nhello 1 2\n", encoding="utf8")
+    with pytest.raises(ValueError, match="No vectors"):
+        _load_word_vectors_in_memory(str(blank_start), _file_signature(blank_start))
+
+
+def test_load_word_vectors_in_memory_survives_a_changed_reread(tmp_path, monkeypatch):
+    # The file is read three times (layout, counting, parsing): a reread that finds it
+    # truncated must fail with the loader's own error, and one with fewer rows must not
+    # return the uninitialized rows counted from the earlier read.
+    vec_file = tmp_path / "vec.txt"
+    vec_file.write_text("2 2\nhello 1 2\nworld 3 4\n", encoding="utf8")
+    passes = []
+
+    def fake_read_lines(path):
+        return iter(passes.pop(0))
+
+    monkeypatch.setattr("nlplay.data.cache._read_vec_lines", fake_read_lines)
+
+    passes[:] = [["2 2"], [], []]
+    with pytest.raises(ValueError, match="No vectors"):
+        _load_word_vectors_in_memory(str(vec_file), _file_signature(vec_file))
+
+    passes[:] = [["2 2"], ["2 2", "hello 1 2", "world 3 4"], ["2 2", "hello 1 2"]]
+    words, vectors, meta = _load_word_vectors_in_memory(str(vec_file), _file_signature(vec_file))
+    assert words == ["hello"] and vectors.shape == (1, 2) and vectors.base is None
+    np.testing.assert_array_equal(vectors, np.asarray([[1, 2]], dtype=np.float32))
+
 
 def test_cache_manager_size_and_clear(tmp_path):
     (tmp_path / "IMDB").mkdir()
