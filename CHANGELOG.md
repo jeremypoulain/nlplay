@@ -20,7 +20,8 @@ All notable changes to nlplay are documented here, following
   instead rebuilt afresh on every call. Keys move only where the 0.1.0 key was unstable or did not
   identify the configuration: a dataclass field holding a set or frozenset of strings (its iteration
   followed the per-process hash order), a primitive-subclass instance (keyed by plain value alone),
-  and a callable inherited by a subclass (keyed by the base name alone). Still not tracked: edits to
+  a callable inherited by a subclass (keyed by the base name alone), and a cleaner decorated with
+  `functools.wraps`, whose `__wrapped__` target is now part of the key (rebuilt once). Still not tracked: edits to
   the source of a helper module, run-time changes to its globals or class attributes, and run-time
   changes to a captured module-level function's defaults (pass `force_rebuild=True` after such a change).
 - Removing a stale preprocessed copy now also requires its recorded `text_col`, `header`, `sep` and
