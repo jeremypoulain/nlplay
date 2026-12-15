@@ -184,14 +184,15 @@ def test_study_without_a_recorded_monitor_adopts_the_resuming_one(tmp_path):
                                  pruner=optuna.pruners.NopPruner(), load_if_exists=True)
     legacy.optimize(lambda trial: trial.suggest_float("x", 0.0, 1.0), n_trials=1)
     assert legacy.user_attrs == {}
+    # A direction the stored study does not have is refused before any monitor is recorded.
+    with pytest.raises(ValueError, match="created to maximize"):
+        tuning.create_study("log_loss", study_name="legacy", storage=storage, pruner="none")
+    assert optuna.load_study(study_name="legacy", storage=storage).user_attrs == {}
 
     resumed = tuning.create_study("accuracy", study_name="legacy", storage=storage, pruner="none")
     assert resumed.user_attrs["monitor"] == "accuracy" and len(resumed.trials) == 1
     with pytest.raises(ValueError, match="monitor"):
         tuning.create_study("f1_macro", study_name="legacy", storage=storage, pruner="none")
-    # But a direction the stored study does not have is refused even without a recorded monitor.
-    with pytest.raises(ValueError, match="monitor|create"):
-        tuning.create_study("log_loss", study_name="legacy", storage=storage, pruner="none")
 
 
 def test_unknown_sampler_or_pruner_is_rejected():

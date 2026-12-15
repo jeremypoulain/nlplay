@@ -82,6 +82,10 @@ def _publish_atomically(path, write):
 def encode_cached(args, X_train, X_test, cache_dir):
     """Train and test embeddings, read from the cache when these encoder settings were already encoded."""
     settings = {key: getattr(args, key) for key in ("model", "max_length", "truncate_dim", "dtype")}
+    if args.model == "Potion-8M":
+        # Entries written before the Potion-8M options were applied hold the encoder defaults under
+        # the requested settings' key: this marker gives the corrected entries new keys.
+        settings["options"] = 2
     key = hashlib.sha1(json.dumps(settings, sort_keys=True).encode()).hexdigest()[:12]
     paths = [os.path.join(cache_dir, f"{args.model}_{key}_{part}.npy") for part in ("train", "test")]
     if all(os.path.isfile(path) for path in paths):
