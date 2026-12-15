@@ -69,7 +69,7 @@ too close to an existing PyPI project for PyPI to accept it.
   of failing, `encode_batch([])` returns no offsets, and word vectors on a read-only source load in memory
   when no binary sidecars can be written next to them.
 - Dataset refreshes publish all partitions together. Unversioned 20 Newsgroups caches are rebuilt using the original label-first column order.
-- Default dataset downloads are built from the Hugging Face Hub and require `nlplay[hf]`: a core-only
+- Default dataset downloads are built from the Hugging Face Hub and require `nlplay-ml[hf]`: a core-only
   install with an empty cache raises an `ImportError` naming the extra. Datasets that still have a
   Google Drive archive can instead be downloaded from it by setting `manager.cfg[...]["type_url"]`
   to `"gdrive"` before downloading.
@@ -149,7 +149,7 @@ too close to an existing PyPI project for PyPI to accept it.
   zero-width batches score through FastText and the masked reductions instead of raising.
 - HashedFastText: `fasttext_optimizer` no longer substitutes `lr` for an explicit `sparse_lr=0`, applies
   weight decay to dense parameters only next to sparse SGD, and rejects `SparseAdam` for models with dense
-  parameters; native fastText conversion goes through the lazy `nlplay[fasttext]` loader and only accepts
+  parameters; native fastText conversion goes through the lazy `nlplay-ml[fasttext]` loader and only accepts
   native softmax or hierarchical-softmax models, rejecting conflicting keywords.
 - Legacy QRNN checkpoints (one convolution per gate, `num_layers` counting one unbuilt layer) load with
   `num_layers=old_num_layers - 1` (see the `QRNN` docstring), ModernEncoder local blocks require a window

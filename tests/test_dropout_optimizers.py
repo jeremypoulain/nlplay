@@ -486,7 +486,7 @@ def _fake_native_model(loss_name, labels=("a", "b")):
 
 
 def test_from_fasttext_derives_the_head_from_the_native_loss():
-    pytest.importorskip("fasttext")  # optional extra (nlplay[fasttext]), loaded through the lazy boundary
+    pytest.importorskip("fasttext")  # optional extra (nlplay-ml[fasttext]), loaded through the lazy boundary
     loss_name = _fasttext_pybind().loss_name
 
     native, input_matrix, output_matrix = _fake_native_model(loss_name.softmax)
@@ -512,7 +512,7 @@ def test_from_fasttext_derives_the_head_from_the_native_loss():
 
 def test_from_fasttext_without_the_extra_names_it(monkeypatch):
     monkeypatch.setitem(sys.modules, "fasttext", None)
-    with pytest.raises(ImportError, match=r"nlplay\[fasttext\]"):
+    with pytest.raises(ImportError, match=r"nlplay-ml\[fasttext\]"):
         HashedFastText.from_fasttext(object())
 def test_lookahead_works_with_torch_schedulers():
     for base in (
