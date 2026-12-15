@@ -12,6 +12,7 @@ This work is licensed under the terms of the MIT license.
 """
 import gzip
 import json
+import mmap
 import os
 import shutil
 import signal
@@ -65,14 +66,13 @@ def _is_quantized(model) -> bool:
 
 def _expected_native_size(model, quantized: bool):
     """
-    Size in bytes of the .bin file fastText 0.9.2 writes for this model, or None when the layout is
-    not the plain/quantized one the wrapper produces (qout/qnorm quantized outputs), in which case
-    the caller skips the completeness check rather than rejecting a valid save. The native writer
-    reports no error when a write fails (e.g. a file-size limit), so comparing the staged file size
-    with this value is what detects a truncated save before anything is published. Other fastText
-    versions may write another layout: the check is skipped for them rather than refusing every save.
-    It is also skipped for a model loaded from an already quantized file, whose quantized input matrix
-    fastText 0.9.2 does not expose.
+    Size in bytes of the .bin file fastText 0.9.2 writes for this model, or None when no such size can
+    be derived in memory (a layout the formula below does not cover such as qout/qnorm, a quantized
+    input matrix that fastText 0.9.2 does not expose, or words that do not decode as UTF-8); the caller
+    then falls back to parsing the staged file (see _check_staged_native_file), which itself skips
+    other fastText versions whose layout may differ. The native writer reports no error when a write
+    fails (e.g. a file-size limit), so comparing the staged file size with the expected value is what
+    detects a truncated save before anything is published.
     """
     try:
         if metadata.version("fasttext") != "0.9.2":
@@ -85,7 +85,8 @@ def _expected_native_size(model, quantized: bool):
         dim = int(model.get_dimension())
         # The native buffers' shapes: get_input_matrix() would copy the whole matrix (about 800 MB
         # with the default bucket and dim) only to read its shape. A model loaded already quantized
-        # has no dense input matrix: getInputMatrix raises and the check is skipped, see the docstring.
+        # has no dense input matrix: getInputMatrix raises and the caller falls back to the staged
+        # file check, see the docstring.
         in_rows, in_cols = memoryview(model.f.getInputMatrix()).shape
         out_rows, out_cols = memoryview(model.f.getOutputMatrix()).shape
         args = model.f.getArgs()
@@ -125,6 +126,104 @@ def _check_native_file(path, expected):
             prune_size = struct.unpack("<q", staged.read(8))[0]
         if prune_size > 0:
             expected += 8 * prune_size
+    if actual != expected:
+        raise OSError(
+            f"fastText native save wrote {actual} bytes, expected {expected}; refusing to publish it"
+        )
+
+
+def _staged_native_expected_size(path):
+    """
+    Expected size of a staged fastText 0.9.2 file, parsed from the file itself: the 92-byte header,
+    the dictionary entries and prune pairs, then the input and output matrices (dense or quantized,
+    with the norm quantizer of a qnorm model). A model loaded already quantized exposes neither its
+    input rows nor its qnorm flag to Python, but the staged file carries both in its matrix headers,
+    so its completeness can be checked without the in-memory matrices. Raises OSError when the file
+    ends inside the layout or a header value is inconsistent with it.
+    """
+    path = Path(path)
+    actual = path.stat().st_size
+
+    def refuse(reason):
+        return OSError(f"fastText native save wrote {actual} bytes ({reason}); refusing to publish it")
+
+    if actual < 92:
+        raise refuse("shorter than the 92-byte header")
+    with path.open("rb") as source, mmap.mmap(source.fileno(), 0, access=mmap.ACCESS_READ) as data:
+        size, _nwords, _nlabels, _ntokens, prune = struct.unpack_from("<iiiqq", data, 64)
+        if size < 0 or prune < -1:
+            raise refuse("the dictionary header is inconsistent with the 0.9.2 layout")
+        offset = 92
+        for _ in range(size):
+            end = data.find(b"\x00", offset)
+            if end < 0 or end + 10 > actual:
+                raise refuse("it ended inside the dictionary")
+            offset = end + 10  # NUL, int64 count and the type byte
+        if prune > 0:
+            offset += 8 * prune
+
+        def matrix(offset):
+            if offset >= actual:
+                raise refuse("it ended before a matrix")
+            quantized = data[offset]
+            offset += 1
+            if quantized == 0:
+                if offset + 16 > actual:
+                    raise refuse("it ended inside a matrix header")
+                rows, cols = struct.unpack_from("<qq", data, offset)
+                if rows < 0 or cols < 0:
+                    raise refuse("a matrix header is inconsistent with the 0.9.2 layout")
+                return offset + 16 + rows * cols * 4
+            if quantized != 1:
+                raise refuse("a matrix header is inconsistent with the 0.9.2 layout")
+            if offset + 21 > actual:
+                raise refuse("it ended inside a matrix header")
+            qnorm = data[offset]
+            offset += 1
+            if qnorm not in (0, 1):
+                raise refuse("a matrix header is inconsistent with the 0.9.2 layout")
+            rows, cols = struct.unpack_from("<qq", data, offset)
+            if rows < 0 or cols < 0:
+                raise refuse("a matrix header is inconsistent with the 0.9.2 layout")
+            offset += 16
+            codes, = struct.unpack_from("<i", data, offset)
+            if codes < 0:
+                raise refuse("a matrix header is inconsistent with the 0.9.2 layout")
+            offset += 4 + codes
+            if offset + 16 > actual:
+                raise refuse("it ended inside a quantizer header")
+            dim, _nsubq, _dsub, _last_dsub = struct.unpack_from("<iiii", data, offset)
+            if dim < 0:
+                raise refuse("a quantizer header is inconsistent with the 0.9.2 layout")
+            offset += 16 + 256 * dim * 4  # quantizer header and centroids
+            if qnorm:
+                # One norm code per row, then the norm quantizer (dimension 1) and its centroids.
+                offset += rows
+                if offset + 16 > actual:
+                    raise refuse("it ended inside the norm quantizer header")
+                norm_dim, _nnsubq, _ndsub, _nlast_dsub = struct.unpack_from("<iiii", data, offset)
+                if norm_dim != 1:
+                    raise refuse("the norm quantizer header is inconsistent with the 0.9.2 layout")
+                offset += 16 + 256 * norm_dim * 4
+            return offset
+
+        offset = matrix(offset)
+        return matrix(offset)
+
+
+def _check_staged_native_file(path):
+    """
+    Size-check a staged file whose expected size cannot be derived from the in-memory model: compare
+    its actual size with the size its own 0.9.2 layout implies. Skipped for other fastText versions,
+    whose layout this parser does not assume.
+    """
+    try:
+        if metadata.version("fasttext") != "0.9.2":
+            return
+    except metadata.PackageNotFoundError:
+        return
+    expected = _staged_native_expected_size(path)
+    actual = Path(path).stat().st_size
     if actual != expected:
         raise OSError(
             f"fastText native save wrote {actual} bytes, expected {expected}; refusing to publish it"
@@ -367,15 +466,26 @@ class FastTextClassifier(ClassifierMixin, BaseEstimator):
         with tempfile.TemporaryDirectory(dir=destination.parent) as directory:
             directory = Path(directory)
             native = directory / "native.bin"
-            expected = _expected_native_size(self._model, _is_quantized(self._model))
+            quantized = _is_quantized(self._model)
+            expected = _expected_native_size(self._model, quantized)
             _save_native(self._model, str(native))
-            _check_native_file(native, expected)
-            if quantize:
+            if expected is None:
+                # No in-memory size is available (already quantized, or words that do not decode as
+                # UTF-8), so check the staged file against its own layout before anything is published.
+                _check_staged_native_file(native)
+            else:
+                _check_native_file(native, expected)
+            if quantize and not quantized:
+                # An already quantized model needs no second pass: its staged file is already quantized
+                # and size-checked above, and fastText 0.9.2 crashes if asked to quantize it again.
                 model = _fasttext().load_model(str(native))
                 expected_quantized = _expected_native_size(model, quantized=True)
                 model.quantize()
                 _save_native(model, str(native))
-                _check_native_file(native, expected_quantized)
+                if expected_quantized is None:
+                    _check_staged_native_file(native)
+                else:
+                    _check_native_file(native, expected_quantized)
             artifact = native
             if compress:
                 artifact = directory / "model.gz"

@@ -513,3 +513,56 @@ def test_ds_generator_bucketing_option(tmp_path):
     kwargs = dict(train_file=train_csv, ds_type="SequenceDataset", stop_words=None, min_df=1, ngram_range=(1, 1))
     assert DSGenerator().from_csv(**kwargs).train.batch_sampler(8, shuffle=False) is None
     assert DSGenerator().from_csv(bucket=True, **kwargs).train.batch_sampler(8, shuffle=False) is not None
+
+
+def test_ds_generator_from_csv_keeps_global_numpy_rng_and_is_deterministic(tmp_path):
+    train_csv = tmp_path / "train.csv"
+    test_csv = tmp_path / "test.csv"
+    texts = ["good great movie fun", "bad awful movie dull"] * 10
+    pd.DataFrame({"text": texts, "label": [1, 0] * 10}).to_csv(train_csv, index=False)
+    pd.DataFrame({"text": ["good fun movie", "bad dull film"], "label": [1, 0]}).to_csv(test_csv, index=False)
+    kwargs = dict(
+        train_file=str(train_csv), test_file=str(test_csv), val_size=0.25, ngram_range=(1, 2),
+        min_df=1, max_features=None, stop_words=None, ds_max_seq=10,
+    )
+
+    # A state no seed(self.seed) of the generator under test (456) could produce, advanced by a draw
+    saved_state = np.random.get_state()
+    try:
+        np.random.seed(2024)
+        np.random.rand(3)
+        before = np.random.get_state()
+        first = DSGenerator(seed=456)
+        first_parts = first.from_csv(**kwargs)
+        after = np.random.get_state()
+        assert after[0] == before[0]
+        np.testing.assert_array_equal(after[1], before[1])
+        assert after[2:] == before[2:]
+
+        second = DSGenerator(seed=456)
+        second_parts = second.from_csv(**kwargs)
+        after_second = np.random.get_state()
+        assert after_second[0] == before[0]
+        np.testing.assert_array_equal(after_second[1], before[1])
+        assert after_second[2:] == before[2:]
+
+        # The seed must actually control the split: another seed gives another validation partition
+        # (comparing only the two seed=456 runs above would also pass if the split ignored the seed).
+        third = DSGenerator(seed=457)
+        third_parts = third.from_csv(**kwargs)
+        after_third = np.random.get_state()
+        assert after_third[0] == before[0]
+        np.testing.assert_array_equal(after_third[1], before[1])
+        assert after_third[2:] == before[2:]
+    finally:
+        np.random.set_state(saved_state)
+
+    assert [len(part) for part in first_parts] == [len(part) for part in second_parts] == [15, 5, 2]
+    assert [len(part) for part in third_parts] == [15, 5, 2]
+    assert not np.array_equal(first.X_val, third.X_val)
+    assert first.vocab == second.vocab
+    assert first.vectorizer.index2w == second.vectorizer.index2w
+    np.testing.assert_array_equal(first.classes_, second.classes_)
+    for split in ("train", "val", "test"):
+        np.testing.assert_array_equal(getattr(first, f"X_{split}"), getattr(second, f"X_{split}"))
+        np.testing.assert_array_equal(getattr(first, f"y_{split}"), getattr(second, f"y_{split}"))

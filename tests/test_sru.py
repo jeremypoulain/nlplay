@@ -245,21 +245,41 @@ def test_sru_cuda_rejects_mixed_dtypes_other_than_autocast():
 
 
 @pytest.mark.parametrize(
-    "env_value,expected_name,native",
-    [(None, "sru_cpu_impl", False), ("1", "sru_cpu_impl_native", True), ("0", "sru_cpu_impl", False)],
+    "platform,env_value,expected_name,expected_cflags,expected_ldflags,native_debug",
+    [
+        ("linux", None, "sru_cpu_impl", ['-O3', '-fopenmp'], ['-fopenmp'], False),
+        ("linux", "1", "sru_cpu_impl_native", ['-O3', '-fopenmp', '-march=native'], ['-fopenmp'], False),
+        ("linux", "0", "sru_cpu_impl", ['-O3', '-fopenmp'], ['-fopenmp'], False),
+        ("win32", None, "sru_cpu_impl", ['/O2', '/openmp'], [], False),
+        ("win32", "1", "sru_cpu_impl", ['/O2', '/openmp'], [], True),
+        ("win32", "0", "sru_cpu_impl", ['/O2', '/openmp'], [], False),
+    ],
 )
-def test_sru_cpu_kernel_native_opt_in(monkeypatch, env_value, expected_name, native):
+def test_sru_cpu_kernel_flags_by_platform(
+        monkeypatch, caplog, platform, env_value, expected_name, expected_cflags, expected_ldflags,
+        native_debug):
     calls = []
     monkeypatch.setattr(torch.utils.cpp_extension, "load", lambda **kwargs: calls.append(kwargs) or "kernel")
     monkeypatch.setattr(sf, "SRU_CPU_kernel", None)
+    monkeypatch.setattr(sys, "platform", platform)
     if env_value is None:
         monkeypatch.delenv("NLPLAY_SRU_NATIVE", raising=False)
     else:
         monkeypatch.setenv("NLPLAY_SRU_NATIVE", env_value)
 
-    assert sf._lazy_load_cpu_kernel() == "kernel"
+    with caplog.at_level(logging.DEBUG, logger=sf.logger.name):
+        assert sf._lazy_load_cpu_kernel() == "kernel"
+    assert len(calls) == 1
     assert calls[0]["name"] == expected_name
-    assert ("-march=native" in calls[0]["extra_cflags"]) == native
+    assert calls[0]["sources"][0].endswith("sru_cpu_impl.cpp")
+    assert calls[0]["extra_cflags"] == expected_cflags
+    assert calls[0]["extra_ldflags"] == expected_ldflags
+    native_records = [
+        record for record in caplog.records
+        if record.name == sf.logger.name and record.levelno == logging.DEBUG
+        and "-march=native" in record.getMessage()
+    ]
+    assert bool(native_records) == native_debug
 
 
 @pytest.mark.gpu

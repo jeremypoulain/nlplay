@@ -6,7 +6,7 @@ from sklearn.base import clone, is_classifier
 from sklearn.exceptions import NotFittedError
 
 from nlplay.models.pytorch.calibration import calibration_metrics
-from nlplay.models.sklearn.classifiers.skl_fasttext import FastTextClassifier
+from nlplay.models.sklearn.classifiers.skl_fasttext import FastTextClassifier, _fasttext, _save_native
 
 
 def _corpus(labels):
@@ -138,6 +138,147 @@ def test_save_model_rejects_a_truncated_native_write_and_keeps_the_old_model(tmp
     # A well-formed save after restoring the writer replaces the model normally.
     clf.save_model(destination, compress=False)
     assert destination.read_bytes() == good_model
+
+
+@pytest.mark.parametrize(
+    "quantize_kwargs",
+    [{}, {"qnorm": True}, {"cutoff": 600}],
+    ids=["quantized", "qnorm", "cutoff"],
+)
+def test_save_model_checks_models_loaded_already_quantized(tmp_path, quantize_kwargs):
+    pytest.importorskip("fasttext")
+    clf, X, _ = _tiny_fasttext()
+    clf._model.quantize(**quantize_kwargs)
+    quantized_path = tmp_path / "quantized.bin"
+    clf.save_model(quantized_path, compress=False)
+
+    loaded = FastTextClassifier.load(quantized_path, verbose=0)
+    assert loaded._model.is_quantized()
+    proba = loaded.predict_proba(X)
+
+    # A well-formed resave of the loaded quantized model passes the staged-file size check.
+    destination = tmp_path / "resaved.bin"
+    loaded.save_model(destination, compress=False)
+    good_model = destination.read_bytes()
+    good_sidecar = Path(str(destination) + ".labels.json").read_bytes()
+    np.testing.assert_allclose(FastTextClassifier.load(destination, verbose=0).predict_proba(X), proba)
+
+    # A truncated native write is refused at the start, in the middle and at the very end of the
+    # file, and the previously published model and sidecar stay untouched.
+    for cut in (0, 100, len(good_model) // 2, len(good_model) - 1):
+        def truncated(path, cut=cut):
+            Path(path).write_bytes(good_model[:cut])
+
+        loaded._model.save_model = truncated
+        try:
+            with pytest.raises(OSError, match=r"fastText native save wrote \d+ bytes.*refusing to publish it"):
+                loaded.save_model(destination, compress=False)
+        finally:
+            del loaded._model.save_model
+        assert destination.read_bytes() == good_model
+        assert Path(str(destination) + ".labels.json").read_bytes() == good_sidecar
+
+
+def test_save_model_checks_loaded_quantized_output_model(tmp_path):
+    pytest.importorskip("fasttext")
+    # qout quantizes the output matrix too, which needs at least 256 output rows to quantize at all.
+    X, y = [], []
+    for label in range(300):
+        for _ in range(3):
+            X.append(f"good great fun lovely superb awesome bad awful dull boring terrible horrible unique{label}")
+            y.append(label)
+    clf = FastTextClassifier(epoch=2, lr=0.5, thread=1, bucket=1000, verbose=0, dim=8).fit(X, np.array(y))
+    clf._model.quantize(qout=True)
+    quantized_path = tmp_path / "quantized.bin"
+    clf.save_model(quantized_path, compress=False)
+
+    loaded = FastTextClassifier.load(quantized_path, verbose=0)
+    assert loaded._model.is_quantized()
+    proba = loaded.predict_proba(X[:5])
+    destination = tmp_path / "resaved.bin"
+    loaded.save_model(destination, compress=False)
+    good_model = destination.read_bytes()
+    np.testing.assert_allclose(FastTextClassifier.load(destination, verbose=0).predict_proba(X[:5]), proba)
+
+    def truncated(path):
+        Path(path).write_bytes(good_model[:-1])
+
+    loaded._model.save_model = truncated
+    try:
+        with pytest.raises(OSError, match=r"fastText native save wrote \d+ bytes, expected \d+; refusing to publish it"):
+            loaded.save_model(destination, compress=False)
+    finally:
+        del loaded._model.save_model
+    assert destination.read_bytes() == good_model
+
+
+def test_save_model_checks_a_model_whose_words_are_not_utf8(tmp_path, monkeypatch):
+    pytest.importorskip("fasttext")
+    # Words that are not valid UTF-8 make get_words() raise, so no in-memory expected size exists:
+    # the staged file itself must be checked, for the plain save and for the quantize pass alike.
+    corpus = tmp_path / "train.txt"
+    corpus.write_bytes(
+        b"__label__0 caf\xe9 lait caf\xe9 end\n" * 10 + b"__label__1 th\xe9 caf\xe9 gar\xe7on\n" * 10
+    )
+    native = _fasttext().train_supervised(
+        str(corpus), lr=0.5, epoch=5, dim=8, bucket=1000, thread=1, verbose=0, minCount=1, wordNgrams=2,
+    )
+    source = tmp_path / "source.bin"
+    native.save_model(str(source))
+    clf = FastTextClassifier.load(source, verbose=0)
+    destination = tmp_path / "dest.bin"
+    clf.save_model(destination, compress=False)
+    good = destination.read_bytes()
+    good_sidecar = Path(str(destination) + ".labels.json").read_bytes()
+
+    def truncated(path):
+        Path(path).write_bytes(good[:100])
+
+    clf._model.save_model = truncated
+    try:
+        with pytest.raises(OSError, match=r"fastText native save wrote 100 bytes.*refusing to publish it"):
+            clf.save_model(destination, compress=False)
+    finally:
+        del clf._model.save_model
+    assert destination.read_bytes() == good
+    assert Path(str(destination) + ".labels.json").read_bytes() == good_sidecar
+
+    # A well-formed quantized save passes, and a truncated second (quantized) write is refused.
+    clf.save_model(destination, quantize=True, compress=False)
+    good_quantized = destination.read_bytes()
+    calls = []
+
+    def flaky_save(model, path):
+        calls.append(path)
+        if len(calls) == 2:
+            Path(path).write_bytes(b"\x00" * 100)
+            return
+        _save_native(model, path)
+
+    monkeypatch.setattr("nlplay.models.sklearn.classifiers.skl_fasttext._save_native", flaky_save)
+    with pytest.raises(OSError, match=r"fastText native save wrote 100 bytes.*refusing to publish it"):
+        clf.save_model(destination, quantize=True, compress=False)
+    assert destination.read_bytes() == good_quantized
+
+
+def test_save_model_quantize_true_on_a_model_loaded_already_quantized(tmp_path):
+    pytest.importorskip("fasttext")
+    clf, X, _ = _tiny_fasttext()
+    clf._model.quantize(qnorm=True)
+    source = tmp_path / "quantized.bin"
+    clf.save_model(source, compress=False)
+
+    loaded = FastTextClassifier.load(source, verbose=0)
+    assert loaded._model.is_quantized()
+    proba = loaded.predict_proba(X)
+
+    # Already quantized: the staged file is kept as is (fastText cannot quantize a quantized matrix),
+    # and it still round-trips.
+    destination = tmp_path / "resaved.bin"
+    loaded.save_model(destination, quantize=True, compress=False)
+    restored = FastTextClassifier.load(destination, verbose=0)
+    assert restored._model.is_quantized()
+    np.testing.assert_allclose(restored.predict_proba(X), proba)
 
 
 def test_save_model_failure_publishing_either_file_rolls_back(tmp_path):
