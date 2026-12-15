@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "nlplay-ml"
 # Keep in sync with _FALLBACK_VERSION in nlplay/__init__.py (guarded by tests/test_packaging.py).
-version = "0.1.0"
+version = "0.1.1"
 description = "NLP toolbox: text classification, sentiment analysis, sentence embeddings and question answering with scikit-learn and PyTorch"
 readme = "readme.md"
 requires-python = ">=3.10"
