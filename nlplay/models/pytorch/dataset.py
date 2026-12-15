@@ -946,7 +946,11 @@ class DSGenerator(object):
         logger.info("  Training Data ...")
         start_time = time.time()
 
-        np.random.seed(self.seed)
+        # No np.random.seed(self.seed) here: for an integer seed no library code below draws from the
+        # global NumPy RNG (the split passes random_state=self.seed to train_test_split, which then uses
+        # its own RandomState, and the vectorizer fit draws nothing), so reseeding would only clobber the
+        # caller's global RNG state. (random_state=None would draw from that global RNG in sklearn, as in
+        # the other dataset generators; the typed interface is an int seed.)
         self.vectorizer = DataVectorizer(
             preprocess_func,
             preprocess_ncore,
