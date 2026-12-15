@@ -91,26 +91,17 @@ trainer = PytorchModelTrainer(
 )
 trainer.train_evaluate()
 
-# Model Parameters
-# num_epochs = 20
-# batch_size = 32
-# ngram_range = (1, 1)
-# max_features = 20000
-# max_seq = 150
-# rnn_type = "gru"
-# rnn_dropout = 0.2
-# num_layers = 2
-# bidirectional = True
-# embedding_size = 300
-# hidden_size = 80
-# lr = 0.00045
-# update_embedding = False
-# num_workers = 2
-# 2020-12-27 15:50:41 ------------------------------------------
-# 2020-12-27 15:50:41 ---              SUMMARY               ---
-# 2020-12-27 15:50:41 ------------------------------------------
-# 2020-12-27 15:50:41 Number of model parameters : 6301362
-# 2020-12-27 15:50:41 Total Training Time: 2m 51s
-# 2020-12-27 15:50:41 Total Time: 2m 51s
-# 2020-12-27 15:50:41 Best Epoch: 2 - Accuracy Score: 0.882520
-# 2020-12-27 15:50:41 ------------------------------------------
+# Reference result, 2026-12-15, GTX 1080, with the defaults above (best epoch chosen on a validation
+# split of the training data, test set scored once):
+# 2026-12-15 06:00:00 Number of model parameters : 6301362
+# 2026-12-15 06:00:00 Total Training Time: 2m 24s
+# 2026-12-15 06:00:00 Best Epoch: 3 - Val accuracy: 0.908400
+# 2026-12-15 06:00:08 Test metrics :
+# 2026-12-15 06:00:08    accuracy          : 0.884800
+# 2026-12-15 06:00:08    f1_macro          : 0.884800
+# 2026-12-15 06:00:08    roc_auc           : 0.955566
+# 2026-12-15 06:00:08    log_loss          : 0.284584
+# Previous reference (2020-12-27, recipe: num_epochs = 20, batch_size = 32, ngram_range = (1, 1), max_features =
+#   20000, max_seq = 150, rnn_type = "gru", rnn_dropout = 0.2, num_layers = 2, bidirectional = True, embedding_size =
+#   300, hidden_size = 80, lr = 0.00045, update_embedding = False, num_workers = 2): training time 2m 51s; best epoch
+#   2 chosen on the test set, test accuracy 0.8825.

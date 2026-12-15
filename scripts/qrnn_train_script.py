@@ -93,21 +93,18 @@ trainer.train_evaluate(seed=seed)
 # lr = 0.0044
 # weight_decay = 0.09
 # warmup_ratio = 0.09
-# 2026-12-14 17:27:52 ------------------------------------------
-# 2026-12-14 17:27:52 ---              SUMMARY               ---
-# 2026-12-14 17:27:52 ------------------------------------------
-# 2026-12-14 17:27:52 Number of model parameters : 2253346
-# 2026-12-14 17:27:52 Total Training Time: 1m 10s
-# 2026-12-14 17:27:52 Total Time: 1m 10s
-# 2026-12-14 17:27:52 Best Epoch: 5 - Val accuracy: 0.920800
-# 2026-12-14 17:27:52 ------------------------------------------
-# 2026-12-14 17:27:57 Test metrics :
-# 2026-12-14 17:27:57    accuracy          : 0.893840
-# 2026-12-14 17:27:57    f1_macro          : 0.893839
-# 2026-12-14 17:27:57    roc_auc           : 0.961195
-# 2026-12-14 17:27:57    log_loss          : 0.348724
+# Reference result, 2026-12-15, GTX 1080, with the defaults above (the model is now built after set_seed):
+# 2026-12-15 06:04:49 Number of model parameters : 2253346
+# 2026-12-15 06:04:49 Total Training Time: 1m 19s
+# 2026-12-15 06:04:49 Best Epoch: 5 - Val accuracy: 0.910400
+# 2026-12-15 06:04:54 Test metrics :
+# 2026-12-15 06:04:54    accuracy          : 0.893800
+# 2026-12-15 06:04:54    f1_macro          : 0.893800
+# 2026-12-15 06:04:54    roc_auc           : 0.959734
+# 2026-12-15 06:04:54    log_loss          : 0.367772
+# Previous reference (2026-12-14, same recipe, model built before seeding): training time 1m 10s; best epoch 5,
+#   val accuracy 0.9208, test accuracy 0.8938.
 # Test accuracy over seeds 0, 1, 2 in optuna_search_script.py: 0.8927 +- 0.0008, RTX 4080 SUPER
-# Measured on a GTX 1080
 # Previous settings, DSGenerator vocabulary, GloVe 100d, default QRNN (3 dense layers of 300), Adam without schedule:
 # num_epochs = 10
 # batch_size = 64
