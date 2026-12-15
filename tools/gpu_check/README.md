@@ -77,8 +77,9 @@ at most $4 per TB downloaded, $6 per TB uploaded and $0.30 per GB-month of stora
 
 Compare offers on `dph_total` with `--storage 60` in the search, which adds the disk to the hourly price (an
 offer shown at $0.229/h came to $0.254/h in another project). Before renting, read the chosen offer's prices
-once more (`vastai search offers 'id=<offer-id>' --raw`: `dph_total`, `storage_cost` in $/GB/month,
-`inet_down_cost` and `inet_up_cost` in $/GB), and note the credit (`vastai show user`). The GPU is not billed
+once more in the output of the full search with `--raw` (`dph_total`, `storage_cost` in $/GB/month,
+`inet_down_cost` and `inet_up_cost` in $/GB): on 2026-12-15 a search by `id=<offer-id>` returned nothing,
+even for offers the full search listed. Note the credit (`vastai show user`). The GPU is not billed
 while the instance is loading, only its disk and traffic.
 
 ## Power cap
@@ -134,7 +135,7 @@ Connect with the direct address that `vastai ssh-url <instance-id>` gives, not t
 be several times slower. First, the power limit (above); then, on the machine:
 
 ```bash
-apt-get update && apt-get install -y git python3-pip tmux
+apt-get update && apt-get install -y git python3-pip tmux   # the script installs uv itself
 for f in run_gpu_checks.sh model_probe.py; do
     curl -fsSLO https://raw.githubusercontent.com/jeremypoulain/nlplay/master/tools/gpu_check/$f
 done
