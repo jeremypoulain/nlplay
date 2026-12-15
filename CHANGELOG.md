@@ -62,8 +62,9 @@ All notable changes to nlplay are documented here, following
 ### Documentation
 
 - Code of conduct, issue templates (bug report, feature request) and a pull request template.
-- The training scripts' reference results were rerun on the current defaults; each script's closing comment
-  gives the new result and the hardware it was measured on.
+- Eleven training scripts (AttConv, custom RNN, DAN, DPCNN, Ettin, minGRU, QRNN, uSIF, SWEM, TextCNN, TF-IDF
+  linear) were rerun on their current defaults; their closing comment gives the new result and the hardware.
+  The other scripts keep their earlier recorded results.
 
 ## [0.1.0] - 2026-12-15
 
