@@ -11,13 +11,13 @@ downloads. `scripts/` holds runnable training examples on IMDB, `tests/` the pyt
 - Full suite, on a machine with a CUDA GPU, ninja and the CUDA toolkit: `pytest -n 4`
 - One file or test: `pytest tests/test_trainer.py -k accumulation`
 - Lint, must pass: `ruff check nlplay tests scripts` (configuration in `pyproject.toml`)
-- Package check before a release: `python -m pip install build twine`, then `python -m build` and
-  `twine check --strict dist/*`
+- Release check: `python -m build && twine check --strict dist/*` (needs `pip install build twine`).
 - Building the SRU kernels for an older GPU needs `CUDA_HOME` set to the toolkit and
   `TORCH_CUDA_ARCH_LIST` to its architecture, for example `6.1` for a GTX 1080.
 
 ## Hardware compatibility
 
+- Code runs on Python 3.10 to 3.13: no syntax or `typing` names newer than 3.10.
 - Everything must keep running on a GTX 1080 (compute capability 6.1, no bfloat16, no tensor cores) and on CPU.
 - Features of recent GPUs (bf16, TF32, `torch.compile`, flash attention, sm_70+ intrinsics) are opt-in or fall
   back silently. The CUDA and C++ sources stay C++17.
@@ -28,8 +28,7 @@ downloads. `scripts/` holds runnable training examples on IMDB, `tests/` the pyt
 
 - Keep imports at module scope. Do not place imports inside functions, methods, fixtures, or tests merely to limit
   their apparent scope.
-- A deferred import is acceptable only when eager import would change required behavior, such as loading an optional
-  dependency or compiling a native extension during test collection. Use the existing lazy loaders
+- Defer an import only for an optional dependency or a native build, through the existing lazy loaders
   (`_huggingface_hub` in `nlplay/data/cache.py`, `_tokenizers`, `_fasttext`, `_optuna`, the SRU `_lazy_load_*`
   functions, `nlplay.utils.lazy_exports` for package re-exports) and document the reason when it is not obvious.
 - An optional dependency missing at call time raises an `ImportError` naming the extra to install, for example
@@ -52,12 +51,13 @@ downloads. `scripts/` holds runnable training examples on IMDB, `tests/` the pyt
 
 ## Tests
 
-- Apply the same module-scope import rule to test code.
 - Tests for lazy-loading behavior should exercise the public or internal lazy-loader boundary instead of importing the
   deferred implementation directly.
 - Mark tests that need a CUDA GPU with `@pytest.mark.gpu` and those that compile an extension with
   `@pytest.mark.native_build`; skip, rather than fail, when an optional package (tokenizers, pyarrow, fasttext) is
   missing.
+- The CPU suite also runs on Windows: build paths with `pathlib`, use `/` in cache names, and open test data in binary
+  mode or with an explicit `newline=`.
 - Tests never download: use the fakes in the existing tests (for example `_fake_hub` in `tests/test_cache.py`).
 
 ## Scripts
